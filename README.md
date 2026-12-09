@@ -32,6 +32,8 @@ You can also type a key into "Your Anthropic API key" at the top of any page. It
 
 ## Hosted version
 
+**Live at https://tools.jake.direct** (no account; the AI parts need your own Anthropic key).
+
 The same tools run as a public Cloudflare Worker (`worker/`, `wrangler.jsonc`): static pages from `public/`, the `/api/*` routes
 from the same `tools/*.mjs`. It has no secrets, bindings or storage.
 
