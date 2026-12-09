@@ -3,6 +3,10 @@
   // No secrets, no bindings, no KV: visitors bring their own Anthropic key.
   "name": "seo-ai-toolkit",
   "main": "worker/index.mjs",
+  // One public address. The workers.dev address is off so the site has no second copy.
+  "routes": [{ "pattern": "tools.jake.direct", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "assets": {
