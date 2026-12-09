@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bot Log Analyzer | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .scroll { overflow-x:auto; }
+  .checkbox { display:flex; align-items:center; gap:8px; color:var(--ink); font-size:14px; }
+  .checkbox input { width:auto; margin:0; }
+  .bar { display:flex; width:110px; height:10px; background:var(--line); border-radius:2px; overflow:hidden; }
+  .bar i { display:block; height:100%; }
+  .s2 { background:var(--ok); } .s3 { background:var(--accent); } .s4 { background:var(--med); } .s5 { background:var(--high); }
+  td.num, th.num { text-align:right; }
+</style>
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Bot Log Analyzer</h1>
+  <p class="lede">Server logs are the only record of what search engines and AI crawlers really fetch. Upload an access log as plain text (Apache, nginx, IIS, CloudFront, AWS ALB or JSON lines) to see who crawls, what they waste crawl budget on, and which pages you want crawled that they never reach.</p>
+
+  <div class="card">
+    <label>Access log file
+      <input type="file" id="file">
+    </label>
+    <p class="note hidden" id="cut"></p>
+    <label>Sitemap URL (optional): the pages you want crawled
+      <input type="url" id="sitemap" placeholder="https://www.example.com/sitemap.xml">
+    </label>
+    <label>Or a list of URLs or paths, one per line (optional)
+      <textarea id="urls" rows="4" placeholder="/tracking&#10;https://www.example.com/rates"></textarea>
+    </label>
+    <label class="checkbox"><input type="checkbox" id="verify"> Verify bot IPs against the operators' published ranges (Google, Bing, OpenAI, Perplexity)</label>
+    <div class="actions">
+      <button class="btn" id="run">Analyze log</button>
+      <span class="status" id="status"></span>
+    </div>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="notes"></div>
+    <div id="groups"></div>
+    <div class="card"><h2>Bots</h2><div class="scroll"><table id="bots"></table></div></div>
+    <div class="card"><h2>Sections</h2><div class="scroll"><table id="sections"></table></div></div>
+    <div class="card"><h2>Query parameters crawled</h2><div class="scroll"><table id="params"></table></div></div>
+    <div class="card hidden" id="aiCard"><h2>AI crawlers</h2><div id="ai"></div></div>
+    <div class="card hidden" id="spoofCard"><h2>Fake bots</h2><p class="note" id="spoofNote"></p><div class="scroll"><table id="spoof"></table></div></div>
+    <div class="actions">
+      <button class="btn ghost" id="csvIssues">Download CSV: issues</button>
+      <button class="btn ghost" id="csvBots">Download CSV: bots</button>
+      <button class="btn ghost" id="csvSections">Download CSV: sections</button>
+    </div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+const MAX_BYTES = 30 * 1024 * 1024;
+let result = null, logText = '', cutNote = '';
+
+const readText = (blob) => new Promise((ok, fail) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result)); fr.onerror = () => fail(new Error('Could not read the file.')); fr.readAsText(blob); });
+
+$('#file').onchange = async (e) => {
+  const file = e.target.files[0];
+  logText = cutNote = '';
+  if (!file) return;
+  logText = await readText(file.slice(0, MAX_BYTES));
+  if (file.size > MAX_BYTES) {
+    logText = logText.slice(0, logText.lastIndexOf('\n'));     // cut at a line end, never inside a line
+    cutNote = `The file is ${(file.size / 1048576).toFixed(0)} MB. Only the first 30 MB (up to the last full line) was analysed.`;
+  }
+  $('#cut').textContent = cutNote;
+  $('#cut').classList.toggle('hidden', !cutNote);
+};
+
+$('#run').onclick = async () => {
+  if (!logText.trim()) { $('#status').innerHTML = '<span class="error">Choose an access log file first.</span>'; return; }
+  $('#run').disabled = true;
+  $('#out').classList.add('hidden');
+  $('#status').textContent = 'Analysing the log...';
+  try {
+    result = await postJson('/api/logs/analyze', { log: logText, sitemapUrl: $('#sitemap').value.trim(), urls: lines($('#urls').value), verify: $('#verify').checked });
+    draw(result);
+    $('#status').textContent = '';
+  } catch (e) {
+    $('#status').innerHTML = `<span class="error">${esc(e.message)}</span>`;
+  }
+  $('#run').disabled = false;
+};
+
+const n = (v) => Number(v).toLocaleString('en-US');
+const pc = (v, digits = 1) => `${(100 * v).toFixed(digits)}%`;
+const stat = (v, label) => `<div class="stat"><b>${esc(v)}</b><span>${esc(label)}</span></div>`;
+const table = (head, rows) => `<tr>${head.map((h) => `<th${h.startsWith('#') ? ' class="num"' : ''}>${esc(h.replace(/^#/, ''))}</th>`).join('')}</tr>` +
+  rows.map((r) => `<tr>${r.map((c, i) => `<td${head[i].startsWith('#') ? ' class="num"' : ''}>${c}</td>`).join('')}</tr>`).join('');
+const bar = (s) => {
+  const total = s['2xx'] + s['3xx'] + s['4xx'] + s['5xx'] || 1;
+  return `<div class="bar">${['2xx', '3xx', '4xx', '5xx'].map((k) => `<i class="s${k[0]}" style="width:${(100 * s[k]) / total}%" title="${k}: ${n(s[k])}"></i>`).join('')}</div>`;
+};
+const mixText = (s) => ['2xx', '3xx', '4xx', '5xx'].map((k) => `${k} ${n(s[k])}`).join(', ');
+const link = (u) => (/^https?:/i.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>` : esc(u));
+
+function draw(r) {
+  const s = r.summary, cs = s.crawlShare;
+  $('#out').classList.remove('hidden');
+  $('#stats').innerHTML = stat(n(s.lines), 'Log lines') + stat(n(s.unparsed), 'Not parsed') + stat(`${s.days} days`, 'Log window') + stat(pc(s.botShare, 0), 'Bot share of requests') +
+    stat(n(s.hits), 'Crawl hits counted') + stat(n(s.uniqueUrls), 'Unique URLs crawled') + stat(pc(cs.search, 0), 'Search crawl') + stat(pc(cs['ai-training'] + cs['ai-answer'], 0), 'AI crawl') +
+    stat(s.bySeverity.high, 'High') + stat(s.bySeverity.medium, 'Medium') + stat(s.bySeverity.low, 'Low');
+  const notes = [cutNote && esc(cutNote), esc(`Format: ${s.format}. Window: ${s.from.slice(0, 10)} to ${s.to.slice(0, 10)}.`),
+    s.unparsed && `${n(s.unparsed)} of ${n(s.lines)} lines did not parse. First samples: ${s.unparsedSamples.map((l) => `<span class="mono">${esc(l)}</span>`).join(' | ')}`,
+    s.capped && 'More than 5000 issues were found. Only the first 5000 are listed.',
+    ...s.checksSkipped.map(esc)].filter(Boolean);
+  $('#notes').innerHTML = `<div class="card"><p class="note">${notes.join('<br>')}</p></div>`;
+  $('#groups').innerHTML = r.groups.length ? r.groups.map((g) => `<div class="card">
+    <div class="actions"><span class="pill ${esc(g.severity)}">${esc(g.severity)}</span><h2 style="margin:0">${esc(g.title)}</h2><span class="muted">${n(g.count)} found</span></div>
+    <p><b>Why it matters:</b> ${esc(g.why)}<br><b>Fix:</b> ${esc(g.fix)}</p>
+    <div class="scroll"><table>${table(['Bot or URL', 'Detail'], g.examples.map((i) => [link(i.url), esc(i.detail)]))}</table></div>
+    ${g.count > g.examples.length ? `<p class="note">Showing the first ${g.examples.length} of ${n(g.count)}. The CSV has all of them.</p>` : ''}
+  </div>`).join('') : '<div class="card"><span class="pill ok">ok</span> No problems found.</div>';
+
+  $('#bots').innerHTML = table(['Bot', 'Category', 'Checked', '#Hits', '#Unique URLs', '#Per day', 'Status mix', 'Status counts', '#Fake hits'],
+    r.bots.map((b) => [esc(b.family), esc(b.category), esc(b.verification), n(b.hits), n(b.uniqueUrls), b.perDay, bar(b.status), esc(mixText(b.status)), b.spoofed ? n(b.spoofed) : '']));
+  const listed = s.listed > 0;
+  $('#sections').innerHTML = table(['Section', '#Hits', '#Unique URLs', '#Share of crawl', '#Error rate', ...(listed ? ['#Listed URLs', '#Listed URLs crawled'] : [])],
+    r.sections.map((x) => [esc(x.section), n(x.hits), n(x.uniqueUrls), pc(x.share), pc(x.errorRate), ...(listed ? [n(x.listed), x.listed ? `${n(x.crawled)} (${pc(x.coverage, 0)})` : ''] : [])]));
+  $('#params').innerHTML = r.parameters.length ? table(['Parameter', 'Kind', '#Hits', '#Unique URLs', '#Share of crawl'],
+    r.parameters.slice(0, 30).map((p) => [esc(p.param), esc(p.kind), n(p.hits), n(p.urls), pc(p.share)])) + (r.parameters.length > 30 ? `<tr><td colspan="5" class="muted">Showing 30 of ${r.parameters.length} parameters.</td></tr>` : '') : '<tr><td class="muted">No crawled URL has a query string.</td></tr>';
+
+  $('#aiCard').classList.toggle('hidden', !r.aiTop.length);
+  $('#ai').innerHTML = r.aiTop.map((b) => `<h3>${esc(b.family)} <span class="muted">${esc(b.category)}, ${n(b.hits)} hits, ${esc(mixText(b.status))}</span></h3>
+    <div class="scroll"><table>${table(['Top URLs', '#Hits', 'Status'], b.top.map((t) => [esc(t.path), n(t.hits), esc(mixText(t.status))]))}</table></div>`).join('');
+  $('#spoofCard').classList.toggle('hidden', !r.spoofed.length);
+  $('#spoofNote').textContent = r.spoofed.length < s.spoofedIps ? `Showing the top ${r.spoofed.length} of ${n(s.spoofedIps)} IP addresses.` : '';
+  $('#spoof').innerHTML = table(['Claimed bot', 'IP address', '#Hits'], r.spoofed.map((x) => [esc(x.family), esc(x.ip), n(x.hits)]));
+}
+
+$('#csvIssues').onclick = () => downloadCsv('logs-issues.csv', [['Check', 'Severity', 'Bot or URL', 'Detail'], ...result.issues.map((i) => [i.check, i.severity, i.url, i.detail])]);
+$('#csvBots').onclick = () => downloadCsv('logs-bots.csv', [['Bot', 'Category', 'Checked', 'Hits', 'Fake hits', 'Unique URLs', 'Bytes', 'First', 'Last', 'Per day', '2xx', '3xx', '4xx', '5xx'],
+  ...result.bots.map((b) => [b.family, b.category, b.verification, b.hits, b.spoofed, b.uniqueUrls, b.bytes, b.first, b.last, b.perDay, b.status['2xx'], b.status['3xx'], b.status['4xx'], b.status['5xx']])]);
+$('#csvSections').onclick = () => downloadCsv('logs-sections.csv', [['Section', 'Hits', 'Unique URLs', 'Share of crawl', 'Error rate', 'Listed URLs', 'Listed URLs crawled'],
+  ...result.sections.map((x) => [x.section, x.hits, x.uniqueUrls, x.share.toFixed(4), x.errorRate.toFixed(4), x.listed, x.crawled])]);
+</script>
+</body>
+</html>

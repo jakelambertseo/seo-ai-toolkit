@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Location Pages | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .scroll { overflow-x:auto; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:700px) { .two { grid-template-columns:1fr; } }
+  .cluster { margin:0 0 14px; }
+</style>
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Location Pages</h1>
+  <p class="lede">Audit store pages at scale: schema, phone and address that disagree, duplicate listings, templates that make every page the same, and hubs that miss a store. List the URLs, or give a sitemap and a pattern that picks the location pages.</p>
+
+  <div class="card">
+    <label>Location page URLs, one per line
+      <textarea id="urls" rows="5" placeholder="https://www.example.com/stores/seattle&#10;https://www.example.com/stores/tacoma"></textarea>
+    </label>
+    <div class="two">
+      <label>Or a sitemap URL
+        <input id="sitemap" placeholder="https://www.example.com/sitemap.xml">
+      </label>
+      <label>URL pattern: text the URL contains, or <span class="mono">re:</span> and a regular expression
+        <input id="pattern" placeholder="/stores/   or   re:/stores/[a-z-]+$">
+      </label>
+      <label>Pages to check (default 150, at most 500; more are sampled evenly)
+        <input id="limit" type="number" min="1" max="500" placeholder="150">
+      </label>
+      <label>Source of truth CSV (optional): url, name, street, city, region, postal code, phone
+        <input id="truth" type="file" accept=".csv,text/csv">
+      </label>
+    </div>
+    <div class="actions">
+      <button class="btn" id="run">Run audit</button>
+      <span class="status" id="status"></span>
+    </div>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="notes"></div>
+    <div class="card">
+      <h2>Template sameness</h2>
+      <p class="note">Search engines fold near-identical location pages together. The groups below are pages that stay at least 85% the same after the name, address, phone, hours and place names are removed.</p>
+      <div id="clusters"></div>
+    </div>
+    <div id="groups"></div>
+    <div class="card"><h2>Pages, fewest unique words first</h2><div class="scroll"><table id="pages"></table></div></div>
+    <div class="actions">
+      <button class="btn ghost" id="csvIssues">Download CSV: issues</button>
+      <button class="btn ghost" id="csvPages">Download CSV: pages</button>
+    </div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null;
+
+$('#run').onclick = async () => {
+  const urls = lines($('#urls').value), sitemapUrl = $('#sitemap').value.trim();
+  if (!urls.length && !sitemapUrl) { $('#status').innerHTML = '<span class="error">Add page URLs or a sitemap URL.</span>'; return; }
+  $('#run').disabled = true;
+  $('#out').classList.add('hidden');
+  $('#status').textContent = 'Reading the location pages. Many pages take a few minutes...';
+  try {
+    const file = $('#truth').files[0];
+    result = await postJson('/api/locations/audit', { urls, sitemapUrl, pattern: $('#pattern').value.trim(), limit: Number($('#limit').value) || undefined,
+      truth: file ? await file.text() : undefined });
+    draw(result);
+    $('#status').textContent = '';
+  } catch (e) {
+    $('#status').innerHTML = `<span class="error">${esc(e.message)}</span>`;
+  }
+  $('#run').disabled = false;
+};
+
+const stat = (n, label) => `<div class="stat"><b>${esc(n ?? 'n/a')}</b><span>${esc(label)}</span></div>`;
+const table = (head, rows) => `<tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>` + rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('');
+const link = (u) => (/^https?:/i.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>` : esc(u));
+
+function draw(r) {
+  const s = r.summary;
+  $('#out').classList.remove('hidden');
+  $('#stats').innerHTML = stat(s.pages, 'Location pages') + stat(s.checked, 'Checked') + stat(s.notChecked, 'Not checked') +
+    stat(s.medianUniqueWords, 'Median unique words') + stat(s.templateSharePercent == null ? null : `${s.templateSharePercent}%`, 'Template share') +
+    stat(s.bySeverity.high, 'High') + stat(s.bySeverity.medium, 'Medium') + stat(s.bySeverity.low, 'Low');
+  $('#notes').innerHTML = [
+    s.notChecked && `${s.notChecked} of ${s.pages} location pages were not checked: the run samples evenly across the list up to the limit.`,
+    s.hubPages && `${s.hubPages} hub page${s.hubPages === 1 ? '' : 's'} read for links only.`,
+    ...s.checksSkipped.map((c) => `Skipped: ${c}`),
+    s.capped && 'More than 5000 issues were found. Only the first 5000 are listed.',
+  ].filter(Boolean).map((n) => `<p class="note">${esc(n)}</p>`).join('');
+
+  $('#clusters').innerHTML = r.clusters.length ? r.clusters.map((c) => `<div class="cluster"><b>${c.size} pages</b>, ${c.templatePercent}% shared template
+    <div class="scroll"><table>${table(['Page'], c.urls.slice(0, 25).map((u) => [link(u)]))}</table></div>
+    ${c.size > 25 ? `<p class="note">Showing 25 of ${c.size}.</p>` : ''}</div>`).join('')
+    : `<span class="pill ok">ok</span> ${s.medianUniqueWords == null ? 'Too few pages to compare.' : 'No group of near-identical pages found.'}`;
+
+  $('#groups').innerHTML = r.groups.length ? r.groups.map((g) => `<div class="card">
+    <div class="actions"><span class="pill ${esc(g.severity)}">${esc(g.severity)}</span><h2 style="margin:0">${esc(g.title)}</h2><span class="muted">${g.count} found</span></div>
+    <p><b>Why it matters:</b> ${esc(g.why)}<br><b>Fix:</b> ${esc(g.fix)}</p>
+    <div class="scroll"><table>${table(['Page', 'Detail'], g.examples.map((i) => [link(i.url), esc(i.detail)]))}</table></div>
+    ${g.count > g.examples.length ? `<p class="note">Showing the first ${g.examples.length} of ${g.count}. The CSV has all of them.</p>` : ''}
+  </div>`).join('') : '<div class="card"><span class="pill ok">ok</span> No problems found.</div>';
+
+  const fewest = [...r.pages].sort((a, b) => (a.uniqueWords ?? Infinity) - (b.uniqueWords ?? Infinity));
+  $('#pages').innerHTML = table(['Page', 'Status', 'Name', 'City', 'Region', 'Phone', 'Schema', 'Unique words', 'Max similarity', 'Issues'],
+    fewest.map((p) => [link(p.url), esc(p.status || 'failed'), esc(p.name), esc(p.city), esc(p.region), esc(p.phone), esc(p.schemaType),
+      p.uniqueWords ?? '', p.similarityMax == null ? '' : `${Math.round(p.similarityMax * 100)}%`, p.issues]));
+}
+
+$('#csvIssues').onclick = () => downloadCsv('locations-issues.csv', [['Check', 'Severity', 'URL', 'Detail'], ...result.issues.map((i) => [i.check, i.severity, i.url, i.detail])]);
+$('#csvPages').onclick = () => downloadCsv('locations-pages.csv', [['URL', 'Status', 'Name', 'City', 'Region', 'Phone', 'Schema type', 'Unique words', 'Max similarity', 'Issues'],
+  ...result.pages.map((p) => [p.url, p.status, p.name, p.city, p.region, p.phone, p.schemaType, p.uniqueWords ?? '', p.similarityMax ?? '', p.issues])]);
+</script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link Auditor | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Link Auditor</h1>
+  <p class="lede">Links that redirect, break or point to non-canonical pages waste crawl budget and weaken internal link authority. List up to 25 pages, or give one start page and audit the pages it links to. Every bad link comes back with the page it is on and its anchor text, batched so a team can fix the worst first.</p>
+  <div class="card">
+    <label>Page URLs, one per line
+      <textarea id="urls" rows="5" placeholder="https://www.example.com/&#10;https://www.example.com/shipping/"></textarea>
+    </label>
+    <div class="row">
+      <label><input type="checkbox" id="follow"> Start from one page and audit the pages it links to</label>
+      <label>Page limit (when starting from one page, 1 to 100)<input type="number" id="limit" value="25" min="1" max="100"></label>
+      <label>Priority page patterns (optional, comma separated, for example /products/, /checkout)<input type="text" id="prio"></label>
+    </div>
+    <div class="actions"><button class="btn" id="run">Run audit</button><span class="status" id="status"></span></div>
+  </div>
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="notes"></div>
+    <div class="actions" style="margin-bottom:18px"><button class="btn ghost" id="csv">Download CSV</button></div>
+    <div id="groups"></div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null;
+const BATCH_ROWS = 50;
+
+function stat(label, n) { return `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`; }
+
+function batchTable(g) {
+  const rows = g.batches.slice(0, BATCH_ROWS).map((b) => `<tr>
+    <td class="mono">${esc(b.target)}${b.priority ? ' <span class="tag">priority</span>' : ''}</td>
+    <td>${esc(b.pages)}</td><td>${b.sitewide ? 'Yes (template link)' : 'No'}</td><td>${esc(b.fix)}</td></tr>`).join('');
+  const more = g.batches.length > BATCH_ROWS ? `<p class="note">Showing ${BATCH_ROWS} of ${g.batches.length} targets. The CSV has all of them.</p>` : '';
+  return `<p><b>Fix list</b>, worst first</p><table><tr><th>Target</th><th>Pages affected</th><th>Sitewide</th><th>Fix to make</th></tr>${rows}</table>${more}`;
+}
+
+function groupCard(g) {
+  const rows = g.examples.map((i) => `<tr><td class="mono">${esc(i.url)}</td><td class="mono">${esc(i.target)}</td><td>${esc(i.detail)}</td></tr>`).join('');
+  return `<div class="card"><h2><span class="pill ${esc(g.severity)}">${esc(g.severity)}</span> ${esc(g.title)} <span class="muted">(${esc(g.count)})</span></h2>
+    <p>${esc(g.why)}</p><p><b>Fix:</b> ${esc(g.fix)}</p>${batchTable(g)}
+    <p><b>Examples</b> (first ${g.examples.length} of ${g.count})</p>
+    <table><tr><th>Page the link is on</th><th>Target</th><th>Anchor and detail</th></tr>${rows}</table></div>`;
+}
+
+function show(r) {
+  const s = r.summary;
+  $('#stats').innerHTML = stat('Pages audited', s.sourcePages) + stat('Links found', s.linksFound) + stat('Distinct targets', s.distinctTargets)
+    + stat('Issues', s.issues) + stat('High', s.bySeverity.high) + stat('Medium', s.bySeverity.medium) + stat('Low', s.bySeverity.low);
+  const notes = [...s.checksSkipped, s.capped && `The CSV and issue list stop at ${r.issues.length} issues. Fix the top batches and run again.`].filter(Boolean);
+  $('#notes').innerHTML = notes.map((n) => `<p class="note">${esc(n)}</p>`).join('');
+  $('#groups').innerHTML = r.groups.length ? r.groups.map(groupCard).join('') : '<div class="card"><span class="pill ok">ok</span> No link problems found on these pages.</div>';
+  $('#out').classList.remove('hidden');
+}
+
+$('#csv').onclick = () => downloadCsv('link-audit.csv', [['Check', 'Severity', 'Page', 'Target', 'Detail', 'Change link to', 'Sitewide', 'Priority']]
+  .concat(result.issues.map((i) => [i.check, i.severity, i.url, i.target, i.detail, i.to, i.sitewide ? 'yes' : 'no', i.priority ? 'yes' : 'no'])));
+
+$('#run').onclick = async () => {
+  const btn = $('#run'), status = $('#status');
+  btn.disabled = true; status.className = 'status'; status.textContent = 'Checking links. This can take a minute or two.';
+  try {
+    result = await postJson('/api/links/audit', { urls: lines($('#urls').value), followInternal: $('#follow').checked,
+      limit: Number($('#limit').value) || 25, priorityPatterns: $('#prio').value.split(/[,\n]/).map((s) => s.trim()).filter(Boolean) });
+    show(result);
+    status.textContent = `Done: ${result.summary.issues} issues on ${result.summary.sourcePages} pages.`;
+  } catch (e) { status.className = 'status error'; status.textContent = e.message; }
+  btn.disabled = false;
+};
+</script>
+</body>
+</html>

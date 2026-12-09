@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hreflang Checker - SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Hreflang Checker</h1>
+  <p class="lede">Give an XML sitemap or a list of page URLs. The tool reads every hreflang annotation (sitemap, HTML link tags and Link headers) and lists the problems, ranked by severity.</p>
+
+  <div class="card">
+    <div class="row">
+      <label>XML sitemap file
+        <input type="file" id="file" accept=".xml,text/xml,application/xml"></label>
+      <label>or sitemap URL
+        <input type="url" id="sitemapUrl" placeholder="https://www.example.com/sitemap.xml"></label>
+    </div>
+    <label>or page URLs, one per line (these pages are always fetched)
+      <textarea id="urls" placeholder="https://www.example.com/en/&#10;https://www.example.com/de/"></textarea></label>
+    <div class="row">
+      <label style="flex:3"><input type="checkbox" id="crawl" style="display:inline;width:auto;margin:0 6px 0 0">
+        Fetch pages too (slower; finds broken targets and canonical conflicts)</label>
+      <label>Page limit (max 500)
+        <input type="number" id="limit" value="200" min="1" max="500"></label>
+    </div>
+    <div class="actions"><button class="btn" id="run">Run audit</button><span class="status" id="status"></span></div>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="notes" class="note"></div>
+    <div class="actions" style="margin:12px 0"><button class="btn ghost" id="csv">Download CSV</button></div>
+    <div id="groups"></div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null;
+
+$('#file').addEventListener('change', () => { if ($('#file').files[0]) $('#sitemapUrl').value = ''; });
+
+$('#run').addEventListener('click', async () => {
+  const status = $('#status');
+  const file = $('#file').files[0];
+  const body = { sitemapUrl: $('#sitemapUrl').value.trim(), urls: lines($('#urls').value),
+    crawl: $('#crawl').checked, limit: Number($('#limit').value) || 200 };
+  if (file) body.sitemapXml = await file.text();
+  if (!body.sitemapXml && !body.sitemapUrl && !body.urls.length) { status.innerHTML = '<span class="error">Add a sitemap file, a sitemap URL or page URLs.</span>'; return; }
+  $('#run').disabled = true;
+  status.textContent = body.crawl || !(body.sitemapXml || body.sitemapUrl) ? 'Fetching pages. This can take a minute...' : 'Reading the sitemap...';
+  try {
+    result = await postJson('/api/hreflang/audit', body);
+    status.textContent = `Done: ${result.issues.length} issue(s) listed.`;
+    draw(result);
+  } catch (e) {
+    status.innerHTML = `<span class="error">${esc(e.message)}</span>`;
+  } finally {
+    $('#run').disabled = false;
+  }
+});
+
+function draw(r) {
+  const s = r.summary;
+  const tile = (n, label) => `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`;
+  $('#stats').innerHTML = tile(s.pages, 'pages with annotations') + tile(s.clusters, 'language sets') + tile(s.annotations, 'annotations')
+    + tile(s.bySeverity.high, 'high') + tile(s.bySeverity.medium, 'medium') + tile(s.bySeverity.low, 'low');
+  const notes = [...s.checksSkipped];
+  if (s.capped) notes.push('More than 5000 issues were found. Counts are complete; the list and the CSV hold the first 5000.');
+  $('#notes').innerHTML = notes.map((n) => `<div>${esc(n)}</div>`).join('');
+  $('#groups').innerHTML = r.groups.length ? r.groups.map(group).join('')
+    : '<div class="card"><span class="pill ok">ok</span> No hreflang problems found in the checks that ran.</div>';
+  $('#out').classList.remove('hidden');
+}
+
+function group(g) {
+  const rows = g.examples.map((i) => `<tr><td class="mono">${esc(i.url)}</td><td class="mono">${esc(i.hreflang)}</td>
+    <td class="mono">${esc(i.target)}</td><td>${esc(i.detail)}</td></tr>`).join('');
+  const more = g.count > g.examples.length ? `<p class="note">Showing ${g.examples.length} of ${g.count}. Download the CSV for the rest.</p>` : '';
+  return `<div class="card"><h2><span class="pill ${esc(g.severity)}">${esc(g.severity)}</span> ${esc(g.title)} <span class="muted">(${g.count})</span></h2>
+    <p>${esc(g.why)}</p><p><b>Fix:</b> ${esc(g.fix)}</p>
+    <table><thead><tr><th>URL</th><th>hreflang</th><th>Target</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>${more}</div>`;
+}
+
+$('#csv').addEventListener('click', () => downloadCsv('hreflang-issues.csv',
+  [['severity', 'check', 'url', 'hreflang', 'target', 'detail'], ...result.issues.map((i) => [i.severity, i.check, i.url, i.hreflang, i.target, i.detail])]));
+</script>
+</body>
+</html>

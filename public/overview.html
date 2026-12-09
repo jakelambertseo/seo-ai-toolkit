@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Technical SEO Overview | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .doc h2 { font-size:20px; margin:26px 0 8px; padding-top:18px; border-top:1px solid var(--line); }
+  .doc h3 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:14px 0 4px; }
+  .doc ul { margin:0 0 8px; padding-left:20px; }
+  .doc .headline { font-size:19px; font-weight:600; margin:0 0 10px; }
+  @media print { .top, .noprint { display:none !important; } body { background:#fff; } .card { border:0; padding:0; } main { padding:0; } }
+</style>
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <div class="noprint">
+    <h1>Technical SEO Overview</h1>
+    <p class="lede">Give a site. The tool runs the five audits (robots.txt, XML sitemap, hreflang, links, on-page), then writes the overview leadership reads: an executive summary, a priority table, and problems, impact and solutions for each area.</p>
+    <div class="card">
+      <div class="row">
+        <label>Site<input type="url" id="site" placeholder="https://www.example.com"></label>
+        <label>Sitemap URL (optional; read from robots.txt when empty)<input type="url" id="sitemap"></label>
+      </div>
+      <label>Key pages, one per line (optional; the home page is used when empty). The first 5 get a link audit, the first 20 an on-page audit.
+        <textarea id="urls"></textarea></label>
+      <div class="actions"><button class="btn" id="run">Run the overview</button><span class="status" id="status"></span></div>
+      <p class="note">A run reads up to about 150 pages of the site and takes one to three minutes.</p>
+    </div>
+  </div>
+  <div id="out"></div>
+</main>
+<script src="/common.js"></script>
+<script>
+const PAGES = { robots: ['Robots.txt', '/robots.html'], sitemap: ['XML Sitemap', '/sitemap.html'], hreflang: ['Hreflang', '/hreflang.html'],
+  links: ['Links', '/links.html'], onpage: ['On-Page Elements', '/onpage.html'] };
+let last = null;
+
+const list = (title, items) => items.length ? `<h3>${esc(title)}</h3><ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '';
+
+function draw(r) {
+  const d = r.document;
+  const tiles = Object.entries(r.audits).map(([key, a]) => {
+    const [name, href] = PAGES[key];
+    const s = a.summary?.bySeverity;
+    return `<div class="stat"><b>${a.error ? '-' : (a.issues?.length ?? 0)}</b><span><a href="${href}">${esc(name)}</a><br>` +
+      (a.error ? `<span class="error">did not run</span>` : `${s?.high ?? 0} high, ${s?.medium ?? 0} medium, ${s?.low ?? 0} low`) + `</span></div>`;
+  }).join('');
+  const failed = Object.entries(r.audits).filter(([, a]) => a.error).map(([key, a]) => `${PAGES[key][0]}: ${a.error}`);
+  $('#out').innerHTML = `
+    <div class="stats noprint">${tiles}</div>
+    ${failed.length ? `<div class="card noprint"><b>Audits that did not run</b><ul>${failed.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div>` : ''}
+    ${r.written === 'fallback' ? `<div class="card noprint"><b>The AI writer did not run:</b> ${esc(r.writerError)}<br><span class="muted">The overview below lists the audit findings as they are.</span></div>` : ''}
+    <div class="actions noprint" style="margin-bottom:14px">
+      <button class="btn ghost" id="md">Download Markdown</button><button class="btn ghost" id="print">Print or save as PDF</button>
+      <span class="status">Sitemap used: ${esc(r.sitemap)}</span></div>
+    <div class="card doc">
+      <h1>Technical SEO Overview</h1>
+      <p class="muted">${esc(r.site)} · ${new Date().toLocaleDateString()}</p>
+      <h2>Executive summary</h2>
+      <p class="headline">${esc(d.headline)}</p>
+      ${d.summary.map((p) => `<p>${esc(p)}</p>`).join('')}
+      ${list('If nothing changes', d.risks)}${list('What the fixes are meant to achieve', d.outcomes)}
+      ${d.priorities.length ? `<h2>Prioritization</h2><table><tr><th>Priority</th><th>Bucket</th><th>Area</th><th>Why</th></tr>
+        ${d.priorities.map((p) => `<tr><td><span class="pill ${esc(p.priority.toLowerCase())}">${esc(p.priority)}</span></td><td>${esc(p.bucket)}</td><td>${esc(p.area)}</td><td>${esc(p.reason)}</td></tr>`).join('')}</table>` : ''}
+      ${d.sections.map((s) => `<h2>${esc(s.area)}</h2>${s.intro ? `<p>${esc(s.intro)}</p>` : ''}${list('Problems', s.problems)}${list('Impact', s.impact)}${list('Solutions', s.solutions)}`).join('')}
+    </div>`;
+  $('#md').onclick = () => downloadText(`technical-seo-overview-${new URL(r.site).hostname}.md`, r.markdown, 'text/markdown');
+  $('#print').onclick = () => window.print();
+}
+
+$('#run').onclick = async () => {
+  const site = $('#site').value.trim();
+  if (!site) { $('#status').innerHTML = '<span class="error">Enter a site URL.</span>'; return; }
+  $('#run').disabled = true;
+  $('#status').textContent = 'Running five audits, then writing the overview. This takes one to three minutes.';
+  try {
+    last = await postJson('/api/overview/run', { site, sitemapUrl: $('#sitemap').value, urls: lines($('#urls').value) });
+    $('#status').textContent = 'Done.';
+    draw(last);
+  } catch (e) {
+    $('#status').innerHTML = `<span class="error">${esc(e.message)}</span>`;
+  }
+  $('#run').disabled = false;
+};
+</script>
+</body>
+</html>

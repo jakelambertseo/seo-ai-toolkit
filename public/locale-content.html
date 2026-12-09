@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Locale Content Audit | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .scroll { overflow-x:auto; }
+  .url { max-width:340px; }
+</style>
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Locale Content Audit</h1>
+  <p class="lede">Hreflang tags can be valid while the pages behind them are wrong: German tags on English copy, two regions with identical text, the wrong currency. Give the page URL of any language version, or a sitemap with hreflang annotations. The tool fetches every alternate and compares what each page really says.</p>
+
+  <div class="card">
+    <label>Page URLs, one per line (each is the entry to its hreflang cluster, up to 25)
+      <textarea id="urls" rows="4" placeholder="https://www.example.com/en/tracking"></textarea>
+    </label>
+    <div class="row">
+      <label>Or a sitemap URL with xhtml:link annotations
+        <input type="url" id="sitemap" placeholder="https://www.example.com/sitemap.xml">
+      </label>
+      <label>Clusters to sample from the sitemap (1 to 25)
+        <input type="number" id="clusters" value="5" min="1" max="25">
+      </label>
+    </div>
+    <div class="actions">
+      <button class="btn" id="run">Run audit</button>
+      <span class="status" id="status"></span>
+    </div>
+    <p class="note">Each cluster reads the entry page and up to 60 alternates; one run fetches at most 600 pages. A sitemap URL takes priority over the page list.</p>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="notes"></div>
+    <div id="groups"></div>
+    <div id="matrix"></div>
+    <div class="actions">
+      <button class="btn ghost" id="csvIssues">Download CSV: issues</button>
+      <button class="btn ghost" id="csvMatrix">Download CSV: language matrix</button>
+    </div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null;
+
+$('#run').onclick = async () => {
+  const urls = lines($('#urls').value), sitemapUrl = $('#sitemap').value.trim();
+  if (!urls.length && !sitemapUrl) { $('#status').innerHTML = '<span class="error">Add a page URL or a sitemap URL.</span>'; return; }
+  $('#run').disabled = true;
+  $('#out').classList.add('hidden');
+  $('#status').textContent = 'Fetching pages and reading their language. Large clusters take a minute...';
+  try {
+    result = await postJson('/api/locale-content/audit', sitemapUrl ? { sitemapUrl, clusters: +$('#clusters').value || 5 } : { urls });
+    draw(result);
+    $('#status').textContent = '';
+  } catch (e) {
+    $('#status').innerHTML = `<span class="error">${esc(e.message)}</span>`;
+  }
+  $('#run').disabled = false;
+};
+
+const stat = (n, label) => `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`;
+const table = (head, rows) => `<tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>` +
+  rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('');
+const link = (u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`;
+const pct = (n) => (n == null ? '' : `${Math.round(n * 100)}%`);
+const pill = (a) => a.verdict === 'match' ? `<span class="pill ok">${esc(a.detected)}</span>`
+  : a.verdict === 'mismatch' ? `<span class="pill high">${esc(a.detected)}</span>`
+  : a.verdict === 'undetected' ? '<span class="pill low">could not detect</span>'
+  : a.detected ? esc(a.detected) : '';
+
+function draw(r) {
+  const s = r.summary;
+  $('#out').classList.remove('hidden');
+  $('#stats').innerHTML = stat(s.clusters, 'Clusters') + stat(s.alternates, 'Alternates') + stat(s.fetched, 'Fetched') + stat(s.notFetched, 'Not fetched') +
+    stat(s.undetected, 'Language not detected') + stat(s.bySeverity.high, 'High') + stat(s.bySeverity.medium, 'Medium') + stat(s.bySeverity.low, 'Low');
+  const notes = [...s.checksSkipped, s.capped && 'More than 5000 issues were found. Only the first 5000 are listed.'].filter(Boolean);
+  $('#notes').innerHTML = notes.length ? `<div class="card"><h2>Not checked or not fetched</h2>${notes.map((n) => `<p class="note">${esc(n)}</p>`).join('')}</div>` : '';
+  $('#groups').innerHTML = r.groups.length ? r.groups.map((g) => `<div class="card">
+    <div class="actions"><span class="pill ${esc(g.severity)}">${esc(g.severity)}</span><h2 style="margin:0">${esc(g.title)}</h2><span class="muted">${g.count} found</span></div>
+    <p><b>Why it matters:</b> ${esc(g.why)}<br><b>Fix:</b> ${esc(g.fix)}</p>
+    <div class="scroll"><table>${table(['Page', 'Compared with', 'Detail'], g.examples.map((i) => [link(i.url), i.target ? link(i.target) : '', esc(i.detail)]))}</table></div>
+    ${g.count > g.examples.length ? `<p class="note">Showing the first ${g.examples.length} of ${g.count}. The CSV has all of them.</p>` : ''}
+  </div>`).join('') : '<div class="card"><span class="pill ok">ok</span> No problems found in the pages that were read.</div>';
+  $('#matrix').innerHTML = r.clusters.map((c) => `<div class="card"><h2>Cluster: ${link(c.entry)}</h2>
+    <div class="scroll"><table>${table(['hreflang', 'Declared', 'Detected', 'Confidence', 'Words', 'Same text as entry', 'Currencies', 'Page'],
+      c.alternates.map((a) => [esc(a.hreflang), esc(a.declared || ''), a.notFetched ? '<span class="muted">not fetched</span>' : a.status !== 200 ? `<span class="pill high">HTTP ${esc(a.status || 'failed')}</span>` : pill(a),
+        a.confidence == null ? '' : a.confidence, a.words ?? '', pct(a.similarityToEntry), esc(a.currencies.join(', ')), `<div class="url">${link(a.url)}</div>`]))}</table></div></div>`).join('');
+}
+
+$('#csvIssues').onclick = () => downloadCsv('locale-content-issues.csv', [['Check', 'Severity', 'URL', 'Compared with', 'Detail'],
+  ...result.issues.map((i) => [i.check, i.severity, i.url, i.target || '', i.detail])]);
+$('#csvMatrix').onclick = () => downloadCsv('locale-content-matrix.csv', [['Cluster entry', 'hreflang', 'Declared language', 'Page', 'Status', 'Detected', 'Result', 'Confidence', 'Words', 'Same text as entry', 'Currencies'],
+  ...result.clusters.flatMap((c) => c.alternates.map((a) => [c.entry, a.hreflang, a.declared || '', a.url, a.notFetched ? 'not fetched' : a.status, a.detected || '', a.verdict || '', a.confidence ?? '', a.words ?? '', pct(a.similarityToEntry), a.currencies.join(' ')]))]);
+</script>
+</body>
+</html>

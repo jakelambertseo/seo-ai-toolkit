@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brand Voice Alignment | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .copy { border:1px solid var(--line); border-radius:6px; padding:6px 16px; background:#fff; max-height:520px; overflow:auto; }
+  .copy p, .copy li, .copy blockquote { margin:8px 0; }
+  .copy h1, .copy h2, .copy h3, .copy h4 { margin:14px 0 6px; }
+  .copy h1 { font-size:22px; } .copy h3, .copy h4, .copy h5, .copy h6 { font-size:15px; }
+  .copy mark.medium { background:#fde9a8; }
+  .detail { border-left:4px solid var(--accent); background:#f1f6fa; padding:10px 14px; margin:12px 0; border-radius:0 6px 6px 0; }
+  .detail p { margin:4px 0; }
+  .counts { display:flex; gap:8px; margin:6px 0 12px; }
+  .head { display:flex; gap:20px; align-items:center; margin-bottom:6px; }
+  .head > div:last-child { flex:1; }
+  tbody tr { cursor:pointer; } tbody tr.on { background:#f1f6fa; }
+</style>
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Brand Voice Alignment</h1>
+  <p class="lede">Upload a brand guide and list up to 5 page URLs. The tool marks every word, sentence, reference or phrasing on each page that breaks the guide, names the rule, and writes the fix.</p>
+  <div class="card">
+    <div class="row">
+      <label>Brand guide (PDF, DOCX, TXT or MD, up to 30 MB)<input type="file" id="guide" accept=".pdf,.docx,.txt,.md,.markdown"></label>
+      <label>Page URLs, one per line (max 5)<textarea id="urls" placeholder="https://www.example.com/services"></textarea></label>
+    </div>
+    <div class="actions"><button class="btn" id="run">Run</button><button class="btn ghost hidden" id="csv">Download CSV</button><span class="status" id="status"></span></div>
+  </div>
+  <div id="out"></div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null, cur = null;                 // cur: { page, id } of the selected finding
+const band = (n) => (n >= 80 ? 'good' : n >= 60 ? 'fair' : 'poor');
+const SEV = ['high', 'medium', 'low'];
+
+// Wrap each finding's quote in <mark> at its position. Overlaps are cut into segments so the HTML stays nested correctly.
+function renderBlock(text, items, p) {
+  const cuts = [...new Set([0, text.length, ...items.flatMap((f) => [f.start, f.end])])].sort((a, b) => a - b);
+  let html = '';
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const seg = esc(text.slice(cuts[i], cuts[i + 1]));
+    const hit = items.filter((f) => f.start <= cuts[i] && f.end >= cuts[i + 1]);
+    if (!hit.length) { html += seg; continue; }
+    const sev = SEV.find((s) => hit.some((f) => f.severity === s));
+    const on = cur && cur.page === p && hit.some((f) => f.id === cur.id) ? ' on' : '';
+    html += `<mark class="${sev}${on}" data-p="${p}" data-ids="${hit.map((f) => f.id).join(' ')}">${seg}</mark>`;
+  }
+  return html;
+}
+
+function pageHtml(pg, p) {
+  const head = `<h2>${esc(pg.title || pg.url)}</h2><p class="muted mono">${esc(pg.finalUrl || pg.url)}</p>`;
+  if (!pg.ok) return `<div class="card">${head}<p class="error">${esc(pg.error)}</p></div>`;
+  pg.findings.forEach((f, i) => { f.id = i; });
+  const count = (s) => pg.findings.filter((f) => f.severity === s).length;
+  const body = pg.blocks.map((b, i) => {
+    const tag = /^h[1-6]$/.test(b.tag) ? b.tag : 'p';
+    return `<${tag}>${renderBlock(b.text, pg.findings.filter((f) => f.block === i), p)}</${tag}>`;
+  }).join('');
+  const f = cur && cur.page === p ? pg.findings[cur.id] : null;
+  const detail = f ? `<div class="detail"><span class="pill ${f.severity}">${f.severity}</span> <b>${esc(f.issue.replace('_', ' '))}</b>
+    <p><b>Rule:</b> ${esc(f.rule)}</p><p><b>Quote:</b> ${esc(f.quote)}</p><p><b>Rewrite:</b> ${esc(f.suggestion)}</p></div>`
+    : '<p class="note">Click a highlighted passage or a table row to see the rule and the rewrite.</p>';
+  const rows = pg.findings.map((x) => `<tr data-p="${p}" data-ids="${x.id}" class="${f === x ? 'on' : ''}"><td><span class="pill ${x.severity}">${x.severity}</span></td>
+    <td>${esc(x.issue.replace('_', ' '))}</td><td>${esc(x.quote)}</td><td>${esc(x.rule)}</td><td>${esc(x.suggestion)}</td></tr>`).join('');
+  return `<div class="card">${head}
+    <div class="head"><div class="score ${band(pg.score)}">${pg.score}</div><div>${esc(pg.summary)}</div></div>
+    <div class="counts">${SEV.map((s) => `<span class="pill ${s}">${count(s)} ${s}</span>`).join('')}
+      ${pg.dropped ? `<span class="muted">${pg.dropped} unverified finding(s) removed</span>` : ''}</div>
+    ${pg.capped ? '<p class="note">Long page: only the first 400 blocks were checked.</p>' : ''}
+    <div class="copy">${body}</div>${detail}
+    ${rows ? `<table><thead><tr><th>Severity</th><th>Issue</th><th>Quote</th><th>Rule</th><th>Rewrite</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>No findings: the copy follows the guide.</p>'}</div>`;
+}
+
+function draw() { $('#out').innerHTML = result.pages.map(pageHtml).join(''); }
+
+$('#out').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-ids]');
+  if (!el) return;
+  const p = Number(el.dataset.p), ids = el.dataset.ids.split(' ').map(Number);
+  // On overlapping text, each click moves to the next finding that covers it.
+  const at = cur && cur.page === p ? ids.indexOf(cur.id) : -1;
+  cur = { page: p, id: ids[(at + 1) % ids.length] };
+  draw();
+});
+
+$('#run').addEventListener('click', async () => {
+  const file = $('#guide').files[0], urls = lines($('#urls').value);
+  if (!file) return ($('#status').textContent = 'Choose a brand guide first.');
+  if (!urls.length) return ($('#status').textContent = 'Enter at least one URL.');
+  $('#run').disabled = true; $('#csv').classList.add('hidden'); $('#out').innerHTML = ''; cur = null;
+  $('#status').textContent = `Checking ${urls.length} page(s) against the guide. This can take a minute.`;
+  try {
+    result = await postJson('/api/brand-voice/check', { guide: await readFileBase64(file), urls });
+    draw();
+    $('#status').textContent = 'Done.';
+    $('#csv').classList.remove('hidden');
+  } catch (err) {
+    $('#status').innerHTML = `<span class="error">${esc(err.message)}</span>`;
+  }
+  $('#run').disabled = false;
+});
+
+$('#csv').addEventListener('click', () => {
+  const rows = [['url', 'severity', 'issue', 'quote', 'rule', 'suggestion']];
+  for (const pg of result.pages) for (const f of pg.findings || []) rows.push([pg.finalUrl || pg.url, f.severity, f.issue, f.quote, f.rule, f.suggestion]);
+  downloadCsv('brand-voice-findings.csv', rows);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>On-Page Elements | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .scroll { overflow-x:auto; }
+  .checkbox { display:flex; align-items:center; gap:8px; color:var(--ink); font-size:14px; }
+  .checkbox input { width:auto; margin:0; }
+  .over { color:var(--high); font-weight:600; }
+</style>
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>On-Page Elements</h1>
+  <p class="lede">List up to 50 page URLs. The tool checks titles, descriptions, headings, images and structured data, ranks the problems across the set, and can write better titles and descriptions.</p>
+
+  <div class="card">
+    <label>Page URLs, one per line
+      <textarea id="urls" rows="6" placeholder="https://www.example.com/&#10;https://www.example.com/tracking"></textarea>
+    </label>
+    <label class="checkbox"><input type="checkbox" id="rewrite"> Write better titles and descriptions with AI</label>
+    <div class="actions">
+      <button class="btn" id="run">Run audit</button>
+      <span class="status" id="status"></span>
+    </div>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="groups"></div>
+    <div class="card"><h2>Pages</h2><div class="scroll"><table id="pages"></table></div></div>
+    <div class="card hidden" id="rewriteCard"><h2>Suggested titles and descriptions</h2>
+      <p class="note" id="rewriteNote"></p><div class="scroll"><table id="rewrites"></table></div></div>
+    <div class="actions">
+      <button class="btn ghost" id="csvIssues">Download CSV: issues</button>
+      <button class="btn ghost hidden" id="csvRewrites">Download CSV: rewrites</button>
+    </div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null;
+
+$('#run').onclick = async () => {
+  const urls = lines($('#urls').value);
+  if (!urls.length) { $('#status').innerHTML = '<span class="error">Add at least one URL.</span>'; return; }
+  $('#run').disabled = true;
+  $('#out').classList.add('hidden');
+  $('#status').textContent = `Reading ${urls.length} page${urls.length === 1 ? '' : 's'}${$('#rewrite').checked ? ' and writing rewrites' : ''}...`;
+  try {
+    result = await postJson('/api/onpage/audit', { urls, rewrite: $('#rewrite').checked });
+    draw(result);
+    $('#status').textContent = '';
+  } catch (e) {
+    $('#status').innerHTML = `<span class="error">${esc(e.message)}</span>`;
+  }
+  $('#run').disabled = false;
+};
+
+const stat = (n, label) => `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`;
+const table = (head, rows) => `<tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>` +
+  rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('');
+
+function draw(r) {
+  const s = r.summary;
+  $('#out').classList.remove('hidden');
+  $('#stats').innerHTML = stat(s.pages, 'Pages') + stat(s.pagesOk, 'Pages read (200)') + stat(s.bySeverity.high, 'High') +
+    stat(s.bySeverity.medium, 'Medium') + stat(s.bySeverity.low, 'Low');
+  const capNote = s.capped ? '<p class="note">More than 5000 issues were found. Only the first 5000 are listed.</p>' : '';
+  $('#groups').innerHTML = capNote + (r.groups.length ? r.groups.map((g) => `<div class="card">
+    <div class="actions"><span class="pill ${esc(g.severity)}">${esc(g.severity)}</span><h2 style="margin:0">${esc(g.title)}</h2><span class="muted">${g.count} found</span></div>
+    <p><b>Why it matters:</b> ${esc(g.why)}<br><b>Fix:</b> ${esc(g.fix)}</p>
+    <div class="scroll"><table>${table(['Page', 'Detail'], g.examples.map((i) => [/^https?:/i.test(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.url)}</a>` : esc(i.url), esc(i.detail)]))}</table></div>
+    ${g.count > g.examples.length ? `<p class="note">Showing the first ${g.examples.length} of ${g.count}. The CSV has all of them.</p>` : ''}
+  </div>`).join('') : '<div class="card"><span class="pill ok">ok</span> No problems found.</div>');
+
+  $('#pages').innerHTML = table(['Page', 'Status', 'Title', 'Chars', 'Description', 'Chars', 'H1', 'Words', 'Schema', 'Issues'],
+    r.pages.map((p) => [esc(p.url), esc(p.status || 'failed'), esc(p.title), p.titleLength, esc(p.description), p.descriptionLength,
+      esc(p.h1) + (p.h1Count > 1 ? ` <span class="muted">(+${p.h1Count - 1})</span>` : ''), p.wordCount, esc(p.schemaTypes.join(', ')), p.issues]));
+
+  const withRewrites = r.rewrites !== undefined;
+  $('#rewriteCard').classList.toggle('hidden', !withRewrites);
+  $('#csvRewrites').classList.toggle('hidden', !r.rewrites?.length);
+  if (!withRewrites) return;
+  const notes = [r.rewriteError && `<span class="error">${esc(r.rewriteError)}</span>`,
+    r.rewritesSkipped && `${r.rewritesSkipped} more page${r.rewritesSkipped === 1 ? '' : 's'} with title or description issues were left out (limit 20 per run).`,
+    !r.rewrites.length && !r.rewriteError && 'No page has a title or description issue to rewrite.',
+    r.usage && `${r.usage.input} input and ${r.usage.output} output tokens.`].filter(Boolean);
+  $('#rewriteNote').innerHTML = notes.join('<br>');
+  const len = (s, max) => `<span class="${s.length > max ? 'over' : 'muted'}">${s.length} characters</span>`;
+  $('#rewrites').innerHTML = r.rewrites.length ? table(['Page', 'Current', 'Suggested', 'Why'], r.rewrites.map((w) => [esc(w.url),
+    `<b>${esc(w.currentTitle) || '(none)'}</b><br>${len(w.currentTitle, 60)}<br><br>${esc(w.currentDescription) || '(none)'}<br>${len(w.currentDescription, 160)}`,
+    `<b>${esc(w.title)}</b><br>${len(w.title, 60)}<br><br>${esc(w.description)}<br>${len(w.description, 155)}` +
+      (w.overLength ? '<br><span class="over">Over the length limit: shorten it before use.</span>' : ''),
+    esc(w.reason)])) : '';
+}
+
+$('#csvIssues').onclick = () => downloadCsv('onpage-issues.csv', [['Check', 'Severity', 'URL', 'Detail'],
+  ...result.issues.map((i) => [i.check, i.severity, i.url, i.detail])]);
+$('#csvRewrites').onclick = () => downloadCsv('onpage-rewrites.csv', [['URL', 'Current title', 'Suggested title', 'Title characters',
+  'Current description', 'Suggested description', 'Description characters', 'Over length', 'Reason'],
+  ...result.rewrites.map((w) => [w.url, w.currentTitle, w.title, w.title.length, w.currentDescription, w.description, w.description.length, w.overLength ? 'yes' : '', w.reason])]);
+</script>
+</body>
+</html>

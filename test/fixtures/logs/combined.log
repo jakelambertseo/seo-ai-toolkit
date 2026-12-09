@@ -1,0 +1,4 @@
+192.0.2.10 - - [10/Oct/2026:13:55:36 -0700] "GET /tracking/parcels?utm_source=mail HTTP/1.1" 200 2326 "https://www.example.com/" "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+2001:db8::7 - - [10/Oct/2026:13:55:37 +0000] "GET /rates/ HTTP/2.0" 301 - "-" "Mozilla/5.0 \"quoted\" Safari/537.36"
+198.51.100.4 - - [10/Oct/2026:13:55:38 +0000] "GET /rates HTTP/1.1" 304 0
+this line is not a log line

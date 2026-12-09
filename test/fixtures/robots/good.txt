@@ -1,0 +1,10 @@
+# Northwind Parcel
+User-agent: *
+Disallow: /cart/
+Disallow: /search
+Allow: /search/help
+
+User-agent: GPTBot
+Disallow: /
+
+Sitemap: SITEMAP_URL

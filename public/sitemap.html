@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XML Sitemap Health - SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>XML Sitemap Health</h1>
+  <p class="lede">A sitemap should list only final, indexable, canonical pages that return 200. Give a sitemap URL or upload the XML. The tool finds the URLs that do not belong, ranked by severity, and structural problems in the file.</p>
+  <div class="card">
+    <div class="row">
+      <label>Sitemap URL <input type="url" id="url" placeholder="https://www.example.com/sitemap.xml"></label>
+      <label>or upload sitemap XML <input type="file" id="file" accept=".xml,text/xml,application/xml"></label>
+      <label style="max-width:160px">Pages to check (max 1000) <input type="number" id="limit" value="300" min="1" max="1000"></label>
+    </div>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sample"> Sample evenly across the sitemap (otherwise the first pages are checked)</label>
+    <div class="actions"><button class="btn" id="run">Run audit</button><span class="status" id="status"></span></div>
+  </div>
+  <div id="out"></div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null;
+const COLS = ['URL', 'Target', 'Detail'];
+
+function group(g) {
+  const rows = g.examples.map((i) => `<tr><td class="mono">${esc(i.url)}</td><td class="mono">${esc(i.target)}</td><td>${esc(i.detail)}</td></tr>`).join('');
+  return `<div class="card"><h2><span class="pill ${g.severity}">${g.severity}</span> ${esc(g.title)} <span class="muted">(${g.count})</span></h2>
+    <p>${esc(g.why)}</p><p><b>Fix:</b> ${esc(g.fix)}</p>
+    <table><tr>${COLS.map((c) => `<th>${c}</th>`).join('')}</tr>${rows}</table>
+    ${g.count > g.examples.length ? `<p class="note">Showing ${g.examples.length} of ${g.count}. Download the CSV for all.</p>` : ''}</div>`;
+}
+
+function show(r) {
+  const s = r.summary, band = s.healthPercent >= 90 ? 'good' : s.healthPercent >= 60 ? 'fair' : 'poor';
+  const tile = (v, label) => `<div class="stat"><b>${v}</b><span>${label}</span></div>`;
+  $('#out').innerHTML = `<div class="stats">
+      <div class="stat"><b class="score ${band}">${s.healthPercent}%</b><span>Health: pages that passed every check</span></div>
+      ${tile(s.urls, 'URLs in the sitemap')}${tile(s.checked, 'Pages checked')}${tile(s.notChecked, 'Not checked')}${tile(s.sitemaps, 'Sitemap files read')}
+      ${tile(s.bySeverity.high, 'High issues')}${tile(s.bySeverity.medium, 'Medium issues')}${tile(s.bySeverity.low, 'Low issues')}</div>
+    ${s.checksSkipped.map((t) => `<p class="note">${esc(t)}</p>`).join('')}
+    ${s.capped ? '<p class="note">More than 5000 issues were found; the list and CSV hold the first 5000.</p>' : ''}
+    <div class="actions" style="margin-bottom:14px"><button class="btn ghost" id="csv">Download CSV</button></div>
+    ${r.groups.length ? r.groups.map(group).join('') : '<div class="card"><span class="pill ok">ok</span> No problems found.</div>'}`;
+  $('#csv').onclick = () => downloadCsv('sitemap-issues.csv', [['Check', 'Severity', 'URL', 'Target', 'Detail'],
+    ...r.issues.map((i) => [i.check, i.severity, i.url, i.target, i.detail])]);
+}
+
+$('#run').onclick = async () => {
+  const status = $('#status'), file = $('#file').files[0];
+  $('#run').disabled = true;
+  status.className = 'status';
+  status.textContent = 'Fetching the sitemap and checking pages. Large runs take a minute.';
+  try {
+    const body = { sitemapUrl: $('#url').value.trim(), limit: Number($('#limit').value) || 300, sample: $('#sample').checked };
+    if (file) { body.sitemapXml = await file.text(); body.sitemapUrl = ''; }
+    result = await postJson('/api/sitemap/audit', body);
+    show(result);
+    status.textContent = `Done: ${result.summary.urls} URLs, ${result.summary.checked} checked.`;
+  } catch (e) {
+    status.className = 'status error';
+    status.textContent = e.message;
+  } finally { $('#run').disabled = false; }
+};
+</script>
+</body>
+</html>

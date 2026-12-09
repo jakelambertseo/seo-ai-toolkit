@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robots.txt Auditor - SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Robots.txt Auditor</h1>
+  <p class="lede">Give a site, or paste a robots.txt. The tool ranks the problems, shows what each search and AI crawler may fetch, and tests the URLs that must stay crawlable.</p>
+  <div class="card">
+    <div class="row">
+      <label>Site URL <input type="text" id="site" placeholder="https://www.example.com"></label>
+    </div>
+    <div class="row">
+      <label>Or paste robots.txt <textarea id="text" rows="6" placeholder="User-agent: *&#10;Disallow: /cart/"></textarea></label>
+      <label>Important URLs that must stay crawlable (one per line) <textarea id="urls" rows="6" placeholder="https://www.example.com/products/&#10;/pricing"></textarea></label>
+    </div>
+    <div class="actions"><button class="btn" id="run">Run audit</button><span class="status" id="status"></span></div>
+  </div>
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="groups"></div>
+    <div class="card"><h2>Crawler access</h2><p class="note" style="margin:0 0 8px">Whether each crawler may fetch the home page, from the group it obeys.</p><table id="crawlers"></table></div>
+    <div class="card" id="testedCard"><h2>URL tester</h2><table id="tested"></table></div>
+    <div class="actions"><button class="btn ghost" id="csv">Download CSV</button></div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let last = null;
+const SEV = { high: 'High', medium: 'Medium', low: 'Low' };
+const stat = (n, label) => `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`;
+const verdict = (r) => r.allowed
+  ? `<span class="pill ok">Allowed</span>${r.rule ? ` <span class="muted mono">${esc(r.rule)} (line ${r.line})</span>` : ''}`
+  : `<span class="pill high">Blocked</span> <span class="muted mono">${esc(r.rule)} (line ${r.line})</span>`;
+
+function draw(r) {
+  const s = r.summary;
+  $('#stats').innerHTML = stat(s.bySeverity.high, 'High') + stat(s.bySeverity.medium, 'Medium') + stat(s.bySeverity.low, 'Low') +
+    stat(s.groups, 'Groups') + stat(s.rules, 'Rules') + stat(s.sitemaps, 'Sitemaps') + stat((s.sizeBytes / 1024).toFixed(1) + ' KB', 'File size');
+  const skipped = s.checksSkipped.map((c) => `<p class="note">Skipped: ${esc(c)}</p>`).join('') + (s.capped ? '<p class="note">Only the first 5000 issues are listed.</p>' : '');
+  $('#groups').innerHTML = skipped + (r.groups.length ? r.groups.map((g) => `<div class="card">
+    <h2><span class="pill ${g.severity}">${SEV[g.severity]}</span> ${esc(g.title)} <span class="muted">(${g.count})</span></h2>
+    <p>${esc(g.why)}</p><p><b>Fix:</b> ${esc(g.fix)}</p>
+    <table><tr><th>Detail</th><th>Rule</th><th>URL</th></tr>${g.examples.map((i) =>
+      `<tr><td>${esc(i.detail)}</td><td class="mono">${esc(i.target)}</td><td class="mono">${esc(i.url)}</td></tr>`).join('')}</table>
+    ${g.count > g.examples.length ? `<p class="note">Showing ${g.examples.length} of ${g.count}. The CSV has all of them.</p>` : ''}</div>`).join('')
+    : '<div class="card"><span class="pill ok">OK</span> No problems found.</div>');
+  $('#crawlers').innerHTML = '<tr><th>Crawler</th><th>Type</th><th>Group applied</th><th>Home page</th><th>Disallow rules</th></tr>' +
+    r.crawlers.map((c) => `<tr><td>${esc(c.name)}</td><td>${esc(c.kind)}</td><td class="mono">${esc(c.group)}</td><td>${verdict(c)}</td><td>${c.disallowRules}</td></tr>`).join('');
+  $('#testedCard').classList.toggle('hidden', !r.tested.length);
+  $('#tested').innerHTML = '<tr><th>URL</th><th>Googlebot</th><th>GPTBot</th><th>ClaudeBot</th></tr>' +
+    r.tested.map((t) => `<tr><td class="mono">${esc(t.url)}</td>${['Googlebot', 'GPTBot', 'ClaudeBot'].map((ua) => `<td>${verdict(t.results[ua])}</td>`).join('')}</tr>`).join('');
+  $('#out').classList.remove('hidden');
+}
+
+$('#run').onclick = async () => {
+  $('#run').disabled = true;
+  $('#status').className = 'status';
+  $('#status').textContent = 'Fetching and auditing...';
+  try {
+    last = await postJson('/api/robots/audit', { site: $('#site').value, robotsTxt: $('#text').value, importantUrls: lines($('#urls').value) });
+    draw(last);
+    $('#status').textContent = `${last.issues.length} issues for ${last.target}.`;
+  } catch (e) {
+    $('#status').className = 'error';
+    $('#status').textContent = e.message;
+  }
+  $('#run').disabled = false;
+};
+
+$('#csv').onclick = () => last && downloadCsv('robots-audit.csv',
+  [['Check', 'Severity', 'Detail', 'Rule', 'URL'], ...last.issues.map((i) => [i.check, i.severity, i.detail, i.target, i.url])]);
+</script>
+</body>
+</html>

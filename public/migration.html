@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Migration Redirect Mapper | SEO AI Toolkit</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .scroll { overflow-x:auto; }
+  .checkbox { display:flex; align-items:center; gap:8px; color:var(--ink); font-size:14px; }
+  .checkbox input { width:auto; margin:0; }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:18px; }
+  input[type=file] { margin-top:4px; font-size:13px; }
+  td.url { max-width:360px; }
+</style>
+</head>
+<body>
+<header class="top"></header>
+<main>
+  <h1>Migration Redirect Mapper</h1>
+  <p class="lede">Every old URL needs a 301 to its best new URL. Give the old and the new URL lists. The tool matches them in stages, scores each match, finds the redirects that would hurt, and writes the CSV, Apache and nginx files.</p>
+
+  <div class="card">
+    <div class="cols">
+      <div>
+        <label>Old URLs, one per line <textarea id="oldText" rows="7" placeholder="https://old.example.com/products/widget.html"></textarea></label>
+        <label>or upload a sitemap XML or a CSV (first column is the URL) <input type="file" id="oldFile" accept=".xml,.csv,.txt"></label>
+      </div>
+      <div>
+        <label>New URLs, one per line <textarea id="newText" rows="7" placeholder="https://www.example.com/shop/widget"></textarea></label>
+        <label>or upload a sitemap XML or a CSV (first column is the URL) <input type="file" id="newFile" accept=".xml,.csv,.txt"></label>
+      </div>
+    </div>
+    <label>Priority (optional): one line per old URL, "url,number", for example clicks or sessions
+      <textarea id="priority" rows="3" placeholder="https://old.example.com/products/widget.html,1200"></textarea></label>
+    <label class="checkbox"><input type="checkbox" id="fetch"> Fetch pages: compare page text, and check redirects, status, noindex and canonical (first 300 old and 300 new URLs)</label>
+    <label class="checkbox"><input type="checkbox" id="useAi"> Use AI for unclear matches (up to 100 URLs)</label>
+    <div class="actions" style="margin-top:12px">
+      <button class="btn" id="run">Build redirect map</button>
+      <span class="status" id="status"></span>
+    </div>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="stats" id="stats"></div>
+    <div id="notes"></div>
+    <div class="card hidden" id="rulesCard"><h2>Inferred rules</h2>
+      <p class="note">Patterns found in at least 3 matches and applied to the other URLs. They become one rule each in the Apache and nginx files.</p>
+      <div class="scroll"><table id="rules"></table></div></div>
+    <div id="groups"></div>
+    <div class="card">
+      <div class="actions"><h2 style="margin:0">Redirect map</h2>
+        <select id="method" style="width:auto;margin:0"></select><span class="muted" id="shown"></span></div>
+      <div class="scroll"><table id="map"></table></div>
+    </div>
+    <div class="actions">
+      <button class="btn ghost" id="dlCsv">Download CSV</button>
+      <button class="btn ghost" id="dlApache">Download Apache</button>
+      <button class="btn ghost" id="dlNginx">Download nginx</button>
+    </div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+let result = null;
+const SHOW_ROWS = 500;
+
+// The pasted lines and the uploaded file are joined; the server reads lines, CSV or sitemap XML.
+const input = async (text, file) => [$(text).value, file ? await file.text() : ''].join('\n');
+
+$('#run').onclick = async () => {
+  $('#run').disabled = true;
+  $('#out').classList.add('hidden');
+  $('#status').textContent = $('#fetch').checked ? 'Fetching pages and matching URLs...' : 'Matching URLs...';
+  try {
+    result = await postJson('/api/migration/map', {
+      oldUrls: await input('#oldText', $('#oldFile').files[0]), newUrls: await input('#newText', $('#newFile').files[0]),
+      priority: $('#priority').value, fetch: $('#fetch').checked, useAi: $('#useAi').checked });
+    draw(result);
+    $('#status').textContent = '';
+  } catch (e) {
+    $('#status').innerHTML = `<span class="error">${esc(e.message)}</span>`;
+  }
+  $('#run').disabled = false;
+};
+
+const stat = (n, label) => `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`;
+const table = (head, rows) => `<tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>` +
+  rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('');
+const link = (u) => (/^https?:/i.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>` : esc(u));
+const level = (c) => (c >= 90 ? 'ok' : c >= 60 ? 'medium' : 'high');
+
+function draw(r) {
+  const s = r.summary;
+  $('#out').classList.remove('hidden');
+  $('#stats').innerHTML = stat(s.old, 'Old URLs') + stat(s.new, 'New URLs') + stat(s.mapped, 'Mapped') + stat(s.unmapped, 'No target') +
+    stat(`${s.averageConfidence}%`, 'Average confidence') + stat(s.bySeverity.high, 'High problems') +
+    (s.priorityAtRisk === undefined ? '' : stat(s.priorityAtRisk, 'Priority at risk'));
+  $('#notes').innerHTML = [r.aiError && `<span class="error">AI step failed: ${esc(r.aiError)} The rest of the map is complete.</span>`,
+    ...s.checksSkipped.map(esc),
+    s.aiUsed && `${s.aiUsed} unclear URLs went to AI: ${s.byMethod.ai || 0} were matched. ${r.usage.input} input and ${r.usage.output} output tokens.`,
+    s.fallbacks && `${s.fallbacks} URLs have only a fallback to a parent folder or the home page (30%). Check them.`,
+    s.capped && r.issues.length >= 5000 && 'More than 5000 problems were found. Only the first 5000 are counted.']
+    .filter(Boolean).map((n) => `<p class="note">${n}</p>`).join('');
+
+  $('#rulesCard').classList.toggle('hidden', !r.rules.length);
+  $('#rules').innerHTML = table(['Old pattern', 'New pattern', 'Matches that agree'], r.rules.map((x) => [`<code>${esc(x.from)}</code>`, `<code>${esc(x.to)}</code>`, x.support]));
+
+  $('#groups').innerHTML = r.groups.length ? r.groups.map((g) => `<div class="card">
+    <div class="actions"><span class="pill ${esc(g.severity)}">${esc(g.severity)}</span><h2 style="margin:0">${esc(g.title)}</h2><span class="muted">${g.count} found</span></div>
+    <p><b>Why it matters:</b> ${esc(g.why)}<br><b>Fix:</b> ${esc(g.fix)}</p>
+    <div class="scroll"><table>${table(['URL', 'Target', 'Detail'], g.examples.map((i) => [`<div class="url">${link(i.url)}</div>`, link(i.target || ''), esc(i.detail)]))}</table></div>
+    ${g.count > g.examples.length ? `<p class="note">Showing the first ${g.examples.length} of ${g.count}.</p>` : ''}
+  </div>`).join('') : '<div class="card"><span class="pill ok">ok</span> No problems found.</div>';
+
+  const methods = Object.keys(s.byMethod);
+  $('#method').innerHTML = `<option value="">All methods (${r.rows.length})</option>` + methods.map((m) => `<option value="${esc(m)}">${esc(m)} (${s.byMethod[m]})</option>`).join('');
+  drawMap();
+}
+
+function drawMap() {
+  const method = $('#method').value;
+  const rows = result.rows.filter((x) => !method || x.method === method);
+  $('#shown').textContent = rows.length > SHOW_ROWS ? `Showing the first ${SHOW_ROWS} of ${rows.length}. The CSV has all of them.` : `${rows.length} rows`;
+  const withPriority = result.rows[0]?.priority !== undefined;
+  $('#map').innerHTML = table(['Old URL', 'New URL', 'Confidence', 'Method', 'Reason', ...(withPriority ? ['Priority'] : [])],
+    rows.slice(0, SHOW_ROWS).map((x) => [link(x.old), x.target ? link(x.target) + (x.fallback ? ' <span class="muted">(fallback)</span>' : '') : '<span class="muted">(none)</span>',
+      `<span class="pill ${level(x.confidence)}">${x.confidence}%</span>`, esc(x.method),
+      esc(x.reason) + (x.candidates.length ? `<br><span class="muted">Closest: ${x.candidates.map((c) => esc(c.url)).join(', ')}</span>` : ''),
+      ...(withPriority ? [x.priority] : [])]));
+}
+$('#method').onchange = drawMap;
+
+$('#dlCsv').onclick = () => downloadText('redirect-map.csv', result.exports.csv, 'text/csv');
+// Server config files must not start with the byte order mark that downloadText adds.
+function downloadConfig(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('#dlApache').onclick = () => downloadConfig('redirects.htaccess', result.exports.apache);
+$('#dlNginx').onclick = () => downloadConfig('redirects-nginx.conf', result.exports.nginx);
+</script>
+</body>
+</html>

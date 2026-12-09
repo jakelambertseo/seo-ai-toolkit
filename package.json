@@ -1,0 +1,9 @@
+{
+  "name": "seo-ai-toolkit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI workflows for enterprise SEO: brand voice alignment, hreflang audit, AI visibility, content briefs, AI crawl readiness.",
+  "scripts": { "start": "node server.mjs", "test": "node --test" },
+  "dependencies": { "@anthropic-ai/sdk": "latest", "zod": "latest", "mammoth": "latest" }
+}

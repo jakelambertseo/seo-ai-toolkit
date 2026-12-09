@@ -1,0 +1,25 @@
+Disallow: /orphan/
+User-agent: *
+Disallow: /*?
+Disallow: /a
+Disallow: /admin/
+Disallow: /backup.zip
+Disallow: /assets/
+Disallow: /checkout
+Allow: /checkout
+Allow: /shop/
+Disallow: /shop/*
+Disallow: products
+Disallow: /café/
+Noindex: /old/
+Crawl-delay: 10
+Frobnicate: yes
+Sitemap: /sitemap.xml
+Sitemap: SITEMAP_URL/missing.xml
+
+User-agent: Googlebot
+Disallow: /pricing
+Disallow: /js/
+
+User-agent: Googlebot
+Disallow: /*.css$

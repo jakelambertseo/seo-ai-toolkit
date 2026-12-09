@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>{{base}}/good</loc><lastmod>2026-01-05</lastmod></url>
+  <url><loc>{{base}}/moved</loc><lastmod>2026-01-06</lastmod></url>
+  <url><loc>{{base}}/gone</loc><lastmod>2026-01-07</lastmod></url>
+  <url><loc>{{base}}/hidden</loc><lastmod>2026-01-08</lastmod></url>
+  <url><loc>{{base}}/duplicate-page</loc><lastmod>2026-01-09</lastmod></url>
+  <url><loc>{{base}}/thin</loc><lastmod>2026-01-10</lastmod></url>
+</urlset>

@@ -1,0 +1,6 @@
+#Software: Microsoft Internet Information Services 10.0
+#Version: 1.0
+#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port c-ip cs(User-Agent) cs(Referer) sc-status sc-bytes
+2026-10-10 13:55:36 192.0.2.1 GET /tracking/parcels a=1 443 198.51.100.9 Mozilla/5.0+(compatible;+bingbot/2.0) - 200 5120
+2026-10-10 13:55:37 192.0.2.1 GET /rates - 443 2001:db8::5 Mozilla/5.0+Chrome/120 https://www.example.com/ 404 -
+short line
