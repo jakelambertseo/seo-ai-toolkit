@@ -1,7 +1,7 @@
 // Brand Voice Alignment: check page copy against an uploaded brand guide.
 import { z } from 'zod';
-import mammoth from 'mammoth';
 import { askJson } from '../lib/claude.mjs';
+import { cap, isHosted } from '../lib/context.mjs';
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { pageFacts, textBlocks } from '../lib/html.mjs';
 
@@ -24,17 +24,25 @@ const SYSTEM = `You are a brand editor. Judge the page copy ONLY against the sup
 Where the guide is silent, do not flag. Copy each quote exactly from its block, 1 to 40 words, and give the block number.
 The suggestion is the rewritten text. Score 0-100 for how well the page follows the guide. An empty findings list is a valid answer.`;
 
+/** The text of a .docx file. mammoth is loaded only when needed: the hosted version cannot run it, and says so. */
+async function docxText(buffer) {
+  if (isHosted()) throw new Error('Word (.docx) guides cannot be read in the hosted version. Save the guide as a PDF or a text file and upload that.');
+  const mammoth = (await import('mammoth')).default;
+  return (await mammoth.extractRawText({ buffer })).value;
+}
+
 /** The guide as a Claude content block. A PDF is sent whole; DOCX is extracted; TXT and MD are read as UTF-8. */
 export async function guideBlock({ name = '', type = '', base64 = '' } = {}) {
   const ext = (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase();
   const buffer = Buffer.from(base64, 'base64');
   if (!buffer.length) throw new Error('The brand guide is empty.');
-  if (buffer.length > MAX_GUIDE_BYTES) throw new Error('The brand guide is over 30 MB. Upload a smaller file.');
+  const maxBytes = cap('guideBytes', MAX_GUIDE_BYTES);
+  if (buffer.length > maxBytes) throw new Error(`The brand guide is over ${maxBytes / 1e6} MB. Upload a smaller file.`);
   if (ext === 'pdf' || type === 'application/pdf') {
     return { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64 }, ...cached };
   }
   let text;
-  if (ext === 'docx') text = (await mammoth.extractRawText({ buffer })).value;
+  if (ext === 'docx') text = await docxText(buffer);
   else if (['txt', 'md', 'markdown'].includes(ext)) text = buffer.toString('utf8');
   else throw new Error('Unsupported guide file. Upload a PDF, DOCX, TXT or MD file.');
   if (!text.trim()) throw new Error('No text could be read from the brand guide.');

@@ -1,5 +1,6 @@
 // Robots.txt auditor: an RFC 9309 parser with Google's matching rules, plus the checks a technical SEO runs by hand.
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
+import { cap } from '../lib/context.mjs';
 
 const LIMIT = 512000;   // Google reads only the first 500 KiB
 const NO_STAR = new Set(['adsbot-google']);   // ignores the * group unless named
@@ -191,11 +192,12 @@ async function runChecks(p, { importantUrls, origin, add, skipped }) {
   for (const n of p.noindex) add('noindex-directive', line(n.line, `"Noindex: ${n.value}" is ignored by Google.`), 'Noindex');
   for (const c of p.crawlDelays) add('crawl-delay', line(c.line, `Crawl-delay: ${c.value}${c.agents.length ? ` for ${c.agents.join(', ')}` : ''} is ignored by Google.`), 'Crawl-delay');
   if (!p.sitemaps.length) add('no-sitemap', 'No Sitemap line in robots.txt.');
-  if (p.sitemaps.length > 10) skipped.push(`Sitemap fetch: only the first 10 of ${p.sitemaps.length} Sitemap lines were requested.`);
-  const problems = await mapLimit(p.sitemaps.slice(0, 10), 5, async (s) => {
+  const maxSitemaps = cap('children', 10);
+  if (p.sitemaps.length > maxSitemaps) skipped.push(`Sitemap fetch: only the first ${maxSitemaps} of ${p.sitemaps.length} Sitemap lines were requested.`);
+  const problems = await mapLimit(p.sitemaps.slice(0, maxSitemaps), 5, async (s) => {
     if (!/^https?:\/\//i.test(s.url)) return line(s.line, `"${s.url}" is not an absolute URL.`);
     const r = await fetchPage(s.url);
-    return r.status === 200 ? null : line(s.line, `${s.url} returns ${r.status || r.error}, not 200.`);
+    return r.status === 200 || r.skippedByLimit ? null : line(s.line, `${s.url} returns ${r.status || r.error}, not 200.`);
   });
   problems.forEach((d, i) => d && add('sitemap-relative-or-unreachable', d, p.sitemaps[i].url));
   for (const [name, agents] of Object.entries(Object.groupBy(p.groups.flatMap((g, i) => g.agents.map((a) => ({ ...a, i }))), (a) => a.name))) {

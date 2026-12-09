@@ -3,6 +3,7 @@
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { pageFacts, textBlocks, wordCount } from '../lib/html.mjs';
 import { normalizeUrl, parseSitemap, parseLinkHeader, findClusters } from './hreflang.mjs';
+import { cap } from '../lib/context.mjs';
 
 const MAX_ALTERNATES = 60, MAX_FETCHES = 600, MAX_CLUSTERS = 25, MAX_ISSUES = 5000, MAX_TEXT = 50000;
 const MIN_WORDS = 30, CONFIDENT = 0.5, MIN_SHINGLES = 20, SAME_LANG_DUP = 0.95, CROSS_LANG_DUP = 0.9;
@@ -234,6 +235,7 @@ export function checkCluster(pages) {
 // ---- fetching ----------------------------------------------------------------------------------------------------
 async function readUrl(url) {
   const r = await fetchPage(url);
+  if (r.skippedByLimit) return { url, notFetched: true };   // the hosted limit stopped it: counted with the pages the caps left out
   const status = r.chain[0]?.status || 0;
   const base = { url, status, finalStatus: r.status, finalUrl: r.finalUrl, error: r.error };
   if (status !== 200 || r.chain.length > 1) return base;
@@ -262,7 +264,8 @@ const rowOf = (p, entry) => ({ hreflang: p.code || (p.xDefault ? 'x-default' : '
 export async function audit({ urls, sitemapUrl, clusters } = {}) {
   const entries = [].concat(urls || []).map((u) => String(u).trim()).filter(Boolean);
   if (!entries.length && !sitemapUrl) throw new Error('Give at least one page URL, or a sitemap URL.');
-  if (entries.length > MAX_CLUSTERS) throw new Error(`Give at most ${MAX_CLUSTERS} page URLs (got ${entries.length}).`);
+  const maxClusters = cap('clusters', MAX_CLUSTERS);
+  if (entries.length > maxClusters) throw new Error(`Give at most ${maxClusters} page URLs (got ${entries.length})${maxClusters < MAX_CLUSTERS ? '; the hosted version takes fewer, run it locally for more' : ''}.`);
   const skipped = [], cache = new Map();
   const load = (url) => { if (!cache.has(url)) cache.set(url, readUrl(url)); return cache.get(url); };
 
@@ -280,7 +283,7 @@ export async function audit({ urls, sitemapUrl, clusters } = {}) {
     const map = new Map(sitemap.entries.flatMap((e) => (normalizeUrl(e.url) && e.alternates.length ? [[normalizeUrl(e.url), e.alternates]] : [])));
     const all = findClusters(map).map((c) => { const entry = c.find((u) => map.has(u)) || c[0]; return { entry, annotations: [entry, ...c.filter((u) => u !== entry)].flatMap((u) => map.get(u) || []) }; });
     if (!all.length) throw new Error('The sitemap has no xhtml:link hreflang annotations.');
-    const want = Math.min(Math.max(parseInt(clusters, 10) || 5, 1), MAX_CLUSTERS);
+    const want = Math.min(Math.max(parseInt(clusters, 10) || 5, 1), maxClusters);
     plan = all.length <= want ? all : Array.from({ length: want }, (_, i) => all[Math.floor((i * all.length) / want)]);
     if (all.length > plan.length) skipped.push(`The sitemap has ${all.length} clusters; ${plan.length} evenly spaced ones were sampled.`);
   } else {
@@ -299,9 +302,10 @@ export async function audit({ urls, sitemapUrl, clusters } = {}) {
     if (pages.length === 1 && !sitemapUrl) skipped.push(`${entry} has no hreflang annotations that could be read, so there is nothing to compare.`);
   }
   const wanted = new Set();
+  const maxAlternates = cap('alternates', MAX_ALTERNATES), maxFetches = cap('alternateFetches', MAX_FETCHES);
   for (const pages of built) {
     if (pages[0].url) wanted.add(pages[0].url);
-    for (const p of pages.slice(1, 1 + MAX_ALTERNATES)) if (!cache.has(p.url) && cache.size + wanted.size < MAX_FETCHES) wanted.add(p.url);
+    for (const p of pages.slice(1, 1 + maxAlternates)) if (!cache.has(p.url) && cache.size + wanted.size < maxFetches) wanted.add(p.url);
   }
   await mapLimit([...wanted], 6, load);
   const resolved = await Promise.all(built.map((pages) => Promise.all(pages.map(async (m) => (cache.has(m.url) ? { ...m, ...(await cache.get(m.url)) } : { ...m, notFetched: true })))));
@@ -313,7 +317,7 @@ export async function audit({ urls, sitemapUrl, clusters } = {}) {
   const notFetched = pages.filter((p) => p.notFetched).length;
   const undetected = pages.filter((p) => p.ok && p.detected.confidence < CONFIDENT).length;
   const unsupported = [...new Set(pages.filter((p) => p.ok && p.code && !SUPPORTED.has(primary(p.code))).map((p) => primary(p.code)))];
-  if (notFetched) skipped.push(`${notFetched} alternate(s) were not fetched because of the caps (${MAX_ALTERNATES} alternates per cluster, ${MAX_FETCHES} fetches in total).`);
+  if (notFetched) skipped.push(`${notFetched} alternate(s) were not fetched because of the caps (${maxAlternates} alternates per cluster, ${maxFetches} fetches in total).`);
   if (undetected) skipped.push(`${undetected} page(s) had too little text or mixed text, so their language could not be detected; they are not reported as mismatches.`);
   if (unsupported.length) skipped.push(`The detector does not cover ${list(unsupported)}, so language checks were not run for those alternates.`);
   const bySeverity = { high: 0, medium: 0, low: 0 };

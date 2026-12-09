@@ -2,6 +2,7 @@
 // Schema and NAP (name, address, phone) quality, data that disagrees, duplicate listings, template sameness, orphans.
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { pageFacts, textBlocks, wordCount, decodeEntities, tags } from '../lib/html.mjs';
+import { cap } from '../lib/context.mjs';
 
 const DEFAULT_LIMIT = 150, MAX_LIMIT = 500, MAX_ISSUES = 5000;
 const HASHES = 64, SHINGLE = 5, SIMILAR = 0.85, RARE = 0.1, THIN_UNIQUE = 50, SHARED_PHONE = 0.2;
@@ -379,8 +380,9 @@ async function sitemapUrls(url, lost, depth = 0) {
   if (r.status !== 200) throw new Error(`Could not read the sitemap ${url} (${r.error || r.status}).`);
   const locs = [...r.body.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m) => decodeEntities(m[1].replace(/<!\[CDATA\[|\]\]>/g, '')).trim());
   if (!/<sitemapindex/i.test(r.body) || depth) return locs;
-  lost.cut += Math.max(0, locs.length - MAX_CHILD_SITEMAPS);
-  return (await mapLimit(locs.slice(0, MAX_CHILD_SITEMAPS), 4, (u) => sitemapUrls(u, lost, 1).catch(() => { lost.failed.push(u); return []; }))).flat();
+  const maxKids = cap('children', MAX_CHILD_SITEMAPS);
+  lost.cut += Math.max(0, locs.length - maxKids);
+  return (await mapLimit(locs.slice(0, maxKids), 4, (u) => sitemapUrls(u, lost, 1).catch(() => { lost.failed.push(u); return []; }))).flat();
 }
 
 function buildGroups(issues) {
@@ -400,19 +402,20 @@ export async function audit({ urls, sitemapUrl, pattern, limit, truth } = {}) {
     const match = matcher(String(pattern ?? '').trim());
     list = all.filter(match);
     // Hubs: the shallowest sitemap URLs that are not location pages. They are fetched for their links only.
-    hubUrls = all.filter((u) => !match(u)).sort((a, b) => a.split('/').length - b.split('/').length).slice(0, 20);
+    hubUrls = all.filter((u) => !match(u)).sort((a, b) => a.split('/').length - b.split('/').length).slice(0, cap('hubs', 20));
   }
   if (!list.length) throw new Error('Give location page URLs, or a sitemap URL and a pattern that matches them.');
-  const wanted = Math.floor(Number(limit)), max = Number.isNaN(wanted) ? DEFAULT_LIMIT : Math.min(MAX_LIMIT, Math.max(1, wanted));
+  const wanted = Math.floor(Number(limit)), max = cap('pages', Number.isNaN(wanted) ? DEFAULT_LIMIT : Math.min(MAX_LIMIT, Math.max(1, wanted)));
   const sample = list.length > max ? Array.from({ length: max }, (_, i) => list[Math.floor((i * list.length) / max)]) : list;
   const truthRows = parseTruth(truth);
 
-  const fetched = await mapLimit([...sample.map((url) => ({ url })), ...hubUrls.map((url) => ({ url, hub: true }))], 6, async ({ url, hub }) => {
+  const fetched = (await mapLimit([...sample.map((url) => ({ url })), ...hubUrls.map((url) => ({ url, hub: true }))], 6, async ({ url, hub }) => {
     const r = await fetchPage(url);
+    if (r.skippedByLimit) return null;   // stopped by the hosted limit: left out, not reported as unreachable
     if (r.status !== 200) return { url, status: r.status, error: r.error, hub };
     const loc = readLocation(r.body, r.finalUrl);
     return { ...loc, url, finalUrl: r.finalUrl, status: 200, hub, robots: `${loc.robots} ${r.headers['x-robots-tag'] ?? ''}`.trim() };
-  });
+  })).filter(Boolean);
   // Only pages the user did not list and the pattern does not match can be hubs. Every listed or matching URL is audited as a location.
   const hubs = fetched.filter((p) => p.hub && p.status === 200), pages = fetched.filter((p) => !p.hub);
   const ok = pages.filter((p) => p.status === 200);
@@ -428,7 +431,7 @@ export async function audit({ urls, sitemapUrl, pattern, limit, truth } = {}) {
       detail: `None of the other ${ok.length + hubs.length - 1} fetched pages links to it${sampled ? ' in the sample' : ''}.` }));
     if (sampled) checksSkipped.push(`orphan-location: only ${sample.length} of ${list.length} pages were fetched, so these issues are low severity and mean "not linked in the sample"; pages outside it were not checked.`);
   } else checksSkipped.push('orphan-location: no hub page was fetched. Give a sitemap URL whose pattern leaves the hub pages out.');
-  if (lost.cut) checksSkipped.push(`sitemap index: ${lost.cut} child sitemaps beyond the first ${MAX_CHILD_SITEMAPS} were not read.`);
+  if (lost.cut) checksSkipped.push(`sitemap index: ${lost.cut} child sitemaps beyond the first ${cap('children', MAX_CHILD_SITEMAPS)} were not read.`);
   if (lost.failed.length) checksSkipped.push(`sitemap index: ${lost.failed.length} child sitemaps could not be read (${more(lost.failed)}).`);
   if (truthRows.size) {
     const matched = ok.filter((p) => truthRows.has(urlKey(p.url))).length;

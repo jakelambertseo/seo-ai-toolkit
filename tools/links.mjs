@@ -1,6 +1,7 @@
 // Link Auditor: finds links that break, redirect or point at non-canonical pages, batched so the worst fix comes first.
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { attrs, tags, pageFacts, decodeEntities } from '../lib/html.mjs';
+import { cap } from '../lib/context.mjs';
 
 const MAX_LIST = 25, MAX_LIMIT = 100, MAX_TARGETS = 2000, MAX_ISSUES = 5000;
 const ASSET = /\.(pdf|jpe?g|png|gif|webp|svg|zip|css|js|xml|mp[34]|docx?|xlsx?|pptx?)$/i;
@@ -92,7 +93,8 @@ export function classify(link, r) {
 /** Fetch one target. Internal 200 pages also give their canonical and noindex state. */
 async function checkTarget({ url, internal }, known) {
   const r = known.get(url) ?? await fetchPage(url);
-  const out = { status: r.status, error: r.error, hops: r.chain.length - 1, final: r.finalUrl };
+  if (r.skippedByLimit) return null;   // the hosted limit stopped the check: the link stays unchecked, not "broken"
+  const out ={ status: r.status, error: r.error, hops: r.chain.length - 1, final: r.finalUrl };
   if (internal && r.status === 200) {
     const f = pageFacts(r.body, r.finalUrl);
     out.canonical = f.canonical ? norm(f.canonical) : '';
@@ -117,8 +119,9 @@ export async function audit({ urls = [], followInternal = false, limit = 25, pri
   urls = [...new Set([].concat(urls).map((u) => String(u).trim()).filter(Boolean))];
   if (!urls.length) throw new Error('Give at least one page URL.');
   if (followInternal && urls.length !== 1) throw new Error('To audit the pages a page links to, give exactly one start URL.');
-  if (!followInternal && urls.length > MAX_LIST) throw new Error(`Give at most ${MAX_LIST} URLs.`);
-  limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(limit)) || 25));
+  const maxList = cap('pages', MAX_LIST);
+  if (!followInternal && urls.length > maxList) throw new Error(`Give at most ${maxList} URLs${maxList < MAX_LIST ? ' (hosted version; run it locally for more)' : ''}.`);
+  limit = cap('pages', Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(limit)) || 25)));
 
   const load = (list) => mapLimit(list, 4, (u) => fetchPage(u).then((r) => ({ ...r, want: norm(u) })));
   let pages = await load(urls);
@@ -138,7 +141,8 @@ export async function audit({ urls = [], followInternal = false, limit = 25, pri
   })));
   const targets = new Map();   // url -> { url, internal }; internal if any source treats it so
   for (const l of links) targets.set(l.href, { url: l.href, internal: l.internal || !!targets.get(l.href)?.internal });
-  const toCheck = [...targets.values()].slice(0, MAX_TARGETS);
+  const maxTargets = cap('targets', MAX_TARGETS);
+  const toCheck = [...targets.values()].slice(0, maxTargets);
   const known = new Map(loaded.map((p) => [p.want, p]));
   const results = new Map();
   await mapLimit(toCheck, 8, async (t) => results.set(t.url, await checkTarget(t, known)));
@@ -170,7 +174,7 @@ export async function audit({ urls = [], followInternal = false, limit = 25, pri
   const checksSkipped = [
     failedSources.length && `${failedSources.length} source page(s) could not be loaded: ${failedSources.map((f) => `${f.url} (${f.reason})`).join('; ')}`,
     skipped.size && `${skipped.size} external URL(s) could not be verified (blocked, rate limited, server error or timeout), so they are not reported as broken`,
-    notChecked && `${notChecked} distinct link target(s) were not checked (limit ${MAX_TARGETS})`,
+    notChecked && `${notChecked} distinct link target(s) were not checked (limit ${maxTargets})`,
   ].filter(Boolean);
   return {
     tool: 'links', target: new URL(loaded[0].finalUrl).origin,

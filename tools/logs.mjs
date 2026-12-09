@@ -2,6 +2,7 @@
 import net from 'node:net';
 import { fetchOnce, fetchPage } from '../lib/fetch.mjs';
 import { decodeEntities } from '../lib/html.mjs';
+import { cap } from '../lib/context.mjs';
 
 const MAX_ISSUES = 5000, MAX_LISTED = 200000, MAX_SITEMAPS = 10, MAX_UA = 512;
 const MIN_HITS = 20;                  // below this a bot's shares rest on too small a sample to call waste
@@ -352,14 +353,15 @@ async function loadListed({ sitemapUrl, urls }, skipped) {
   const add = (u) => { const p = norm(u); if (p && listed.size < MAX_LISTED) listed.add(p); };
   [].concat(urls || []).flatMap((u) => String(u).split(/\r?\n/)).map((u) => u.trim()).filter(Boolean).forEach(add);
   const queue = sitemapUrl ? [sitemapUrl] : [];
-  for (let files = 0; queue.length && files < MAX_SITEMAPS; files++) {
+  const maxSitemaps = cap('children', MAX_SITEMAPS);
+  for (let files = 0; queue.length && files < maxSitemaps; files++) {
     const r = await fetchOnce(queue.shift(), { maxBytes: 10e6 });
     if (r.status !== 200) { skipped.push(`Could not read the sitemap ${r.url}: ${r.error || `status ${r.status}`}.`); continue; }
     const locs = [...r.body.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)].map((m) => decodeEntities(m[1]));
     if (/<sitemapindex/i.test(r.body)) for (const l of locs) queue.push(l);   // a loop: spreading 150,000 entries overflows the stack
     else locs.forEach(add);
   }
-  if (queue.length) skipped.push(`Only the first ${MAX_SITEMAPS} sitemap files were read; ${queue.length} more were left out.`);
+  if (queue.length) skipped.push(`Only the first ${maxSitemaps} sitemap files were read; ${queue.length} more were left out.`);
   if (listed.size >= MAX_LISTED) skipped.push(`Only the first ${fmt(MAX_LISTED)} listed URLs were used.`);
   return [...listed];
 }
@@ -393,7 +395,13 @@ function buildGroups(issues) {
  */
 export async function analyze({ log, sitemapUrl, urls, verify } = {}, { loadRanges = fetchRanges } = {}) {
   if (typeof log !== 'string' || !log.trim()) throw new Error('Give the text of an access log.');
-  const skipped = [], ranges = verify ? await loadAllRanges(loadRanges) : null, verdict = makeVerifier(ranges);
+  const skipped = [];
+  const maxChars = cap('logChars', Infinity);
+  if (log.length > maxChars) {   // the hosted version reads the first part of a big log, on whole lines
+    log = log.slice(0, Math.max(log.lastIndexOf('\n', maxChars), 0) || maxChars);
+    skipped.push(`The hosted version reads the first ${maxChars / 1e6} MB of a log; the rest was not analysed. Run it locally for the whole file.`);
+  }
+  const ranges = verify ? await loadAllRanges(loadRanges) : null, verdict = makeVerifier(ranges);
   const fams = new Map(), spoofIps = new Map(), uaCache = new Map();
   let first = Infinity, last = -Infinity;
   const info = readLog(log, (r) => {

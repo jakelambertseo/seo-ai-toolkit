@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { pageFacts, textBlocks, wordCount, tags, decodeEntities } from '../lib/html.mjs';
 import { askJson } from '../lib/claude.mjs';
+import { cap } from '../lib/context.mjs';
 
 const MAX_URLS = 50, MAX_ISSUES = 5000, MAX_REWRITES = 20;
 const TITLE_MAX = 60, DESC_MIN = 120, DESC_MAX = 155;
@@ -146,7 +147,7 @@ const RewriteSchema = z.object({ title: z.string(), description: z.string(), rea
 async function rewritePages(pages, issues, ask) {
   const issuesOf = (url) => issues.filter((i) => i.url === url && TITLE_DESC_CHECKS.includes(i.check));
   const wanted = pages.filter((p) => p.status === 200 && !p.error && issuesOf(p.url).length);
-  const todo = wanted.slice(0, MAX_REWRITES);
+  const todo = wanted.slice(0, cap('rewrites', MAX_REWRITES));
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const errors = [];
   const rewrites = (await mapLimit(todo, 4, async (p) => {
@@ -174,13 +175,15 @@ function buildGroups(issues) {
 export async function audit({ urls, rewrite }, ask = askJson) {
   const list = [...new Set((urls || []).map((u) => String(u).trim()).filter(Boolean))];
   if (!list.length) throw new Error('Give at least one page URL.');
-  if (list.length > MAX_URLS) throw new Error(`Give at most ${MAX_URLS} URLs (got ${list.length}).`);
-  const pages = await mapLimit(list, 6, async (url) => {
+  const maxUrls = cap('pages', MAX_URLS);
+  if (list.length > maxUrls) throw new Error(`Give at most ${maxUrls} URLs (got ${list.length})${maxUrls < MAX_URLS ? '; the hosted version takes fewer, run it locally for more' : ''}.`);
+  const pages = (await mapLimit(list, 6, async (url) => {
     const r = await fetchPage(url);
+    if (r.skippedByLimit) return null;   // stopped by the hosted limit: left out, not reported as a failed page
     const html = /html/i.test(r.headers['content-type'] || '') || /<html|<body|<head/i.test(r.body.slice(0, 2000));
     if (r.status === 200 && !html) return { url, status: r.status, error: 'The URL returned 200 but the content is not HTML.' };
     return r.status === 200 ? { ...readPage(r.body, r.finalUrl), url, status: 200 } : { url, status: r.status, error: r.error };
-  });
+  })).filter(Boolean);
   const all = checkPages(pages);
   const issues = all.slice(0, MAX_ISSUES);
   const count = (s) => issues.filter((i) => i.severity === s).length;

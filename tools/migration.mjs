@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { pageFacts, textBlocks, decodeEntities } from '../lib/html.mjs';
 import { askJson } from '../lib/claude.mjs';
+import { cap } from '../lib/context.mjs';
 
 const MAX_URLS = 5000, MAX_ISSUES = 5000, MAX_FETCH = 300, MAX_AI = 100, AI_BATCH = 10, MAX_WORDS = 5000;
 const MIN_SCORE = 0.5, MARGIN = 0.1, SEED_SCORE = 0.6, MIN_SUPPORT = 3, MANY_TO_ONE = 5, LOW_CONFIDENCE = 60;
@@ -189,6 +190,7 @@ export function matchUrls(oldList, newList, pages = new Map()) {
 
 async function inspect(url) {
   const r = await fetchPage(url);
+  if (r.skippedByLimit) return null;   // stopped by the hosted limit: matched on the URL alone, not reported as broken
   const page = { status: r.status, chain: r.chain, title: '', h1: '', text: '', canonical: '', noindex: /noindex/i.test(r.headers['x-robots-tag'] || '') };
   if (r.status === 200 && /html/i.test(r.headers['content-type'] || '')) {
     const f = pageFacts(r.body, r.finalUrl);
@@ -292,7 +294,8 @@ const AI_SYSTEM = `You map old URLs to their replacement in a site migration.
 /** Ask Claude about the rows that stayed unclear. A target that was not a listed candidate is ignored. Never throws. */
 async function askAboutUnclear(rows, info, ask) {
   const unclear = rows.filter((r) => r.method === 'none' && r.candidates.length);
-  const sent = unclear.slice(0, MAX_AI);
+  const maxAi = cap('aiItems', MAX_AI);
+  const sent = unclear.slice(0, maxAi);
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   let error, answered = 0;   // only rows whose batch came back count as sent
   for (let i = 0; i < sent.length && !error; i += AI_BATCH) {
@@ -320,11 +323,12 @@ export async function mapRedirects({ oldUrls, newUrls, fetch: useFetch, useAi, p
   const olds = parseList(oldUrls).sort((a, b) => weight(b) - weight(a));   // stable: the list order stays when there is no priority
   const news = parseList(newUrls);
   if (!olds.length || !news.length) throw new Error('Give at least one old URL and one new URL.');
-  if (olds.length > MAX_URLS || news.length > MAX_URLS) throw new Error(`Give at most ${MAX_URLS} old and ${MAX_URLS} new URLs (got ${olds.length} and ${news.length}).`);
+  const maxUrls = cap('mapUrls', MAX_URLS), maxFetch = cap('mapFetch', MAX_FETCH);
+  if (olds.length > maxUrls || news.length > maxUrls) throw new Error(`Give at most ${maxUrls} old and ${maxUrls} new URLs (got ${olds.length} and ${news.length})${maxUrls < MAX_URLS ? '; the hosted version takes fewer, run it locally for more' : ''}.`);
 
   const info = new Map();
-  const oldFetched = useFetch ? olds.slice(0, MAX_FETCH) : [], newFetched = useFetch ? news.slice(0, MAX_FETCH) : [];
-  await mapLimit([...new Set([...oldFetched, ...newFetched])], 6, async (url) => info.set(url, await inspect(url)));
+  const oldFetched = useFetch ? olds.slice(0, maxFetch) : [], newFetched = useFetch ? news.slice(0, maxFetch) : [];
+  await mapLimit([...new Set([...oldFetched, ...newFetched])], 6, async (url) => { const page = await inspect(url); if (page) info.set(url, page); });
 
   const { rows, rules } = matchUrls(olds, news, info);
   const ai = useAi ? await askAboutUnclear(rows, info, ask) : { usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, sent: 0, skipped: 0, overLimit: 0 };
@@ -340,8 +344,8 @@ export async function mapRedirects({ oldUrls, newUrls, fetch: useFetch, useAi, p
   const fetched = oldFetched.length + newFetched.length, notFetched = useFetch ? olds.length + news.length - fetched : 0;
   const checksSkipped = [
     !useFetch && 'Existing redirects, broken old URLs, target status, noindex and canonical were not checked: Fetch pages was off.',
-    notFetched && `Page checks and content matching cover ${oldFetched.length} of ${olds.length} old and ${newFetched.length} of ${news.length} new URLs (limit ${MAX_FETCH} each); the rest were matched on URL alone.`,
-    ai.overLimit && `${ai.overLimit} unclear URLs were not sent to AI (limit ${MAX_AI} per run).`,
+    notFetched && `Page checks and content matching cover ${oldFetched.length} of ${olds.length} old and ${newFetched.length} of ${news.length} new URLs (limit ${maxFetch} each); the rest were matched on URL alone.`,
+    ai.overLimit && `${ai.overLimit} unclear URLs were not sent to AI (limit ${cap('aiItems', MAX_AI)} per run).`,
     ai.skipped > ai.overLimit && `${ai.skipped - ai.overLimit} unclear URLs got no AI answer because a request failed.`,
   ].filter(Boolean);
   const origins = news.flatMap((u) => (/^https?:/i.test(u) ? [new URL(u).origin] : []));

@@ -1,6 +1,7 @@
 // XML Sitemap Health: a sitemap should list only final, indexable, canonical 200 pages.
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { pageFacts, textBlocks, wordCount, decodeEntities } from '../lib/html.mjs';
+import { cap } from '../lib/context.mjs';
 
 const MAX_URLS = 50000, MAX_BYTES = 50 * 1024 * 1024, MAX_CHILDREN = 20, READ_CAP = 52e6, MAX_ISSUES = 5000;
 
@@ -160,8 +161,9 @@ export async function audit({ sitemapUrl, sitemapXml, limit, sample } = {}) {
 
   const files = [open(sitemapUrl || 'uploaded sitemap', sitemapUrl ? await readRemote(sitemapUrl) : { text: sitemapXml, bytes: Buffer.byteLength(sitemapXml) })];
   const kids = files[0].sitemaps;
-  if (kids.length > MAX_CHILDREN) skipped.push(`${kids.length - MAX_CHILDREN} of ${kids.length} child sitemaps were not read (limit ${MAX_CHILDREN}).`);
-  const read = await mapLimit(kids.slice(0, MAX_CHILDREN), 4, async (u) => {
+  const maxKids = cap('children', MAX_CHILDREN);
+  if (kids.length > maxKids) skipped.push(`${kids.length - maxKids} of ${kids.length} child sitemaps were not read (limit ${maxKids}).`);
+  const read = await mapLimit(kids.slice(0, maxKids), 4, async (u) => {
     try { return open(u, await readRemote(u)); } catch (e) { extra.push(issue('sitemap-unreadable', u, e.message)); return null; }
   });
   files.push(...read.filter(Boolean));
@@ -177,7 +179,7 @@ export async function audit({ sitemapUrl, sitemapXml, limit, sample } = {}) {
 
   const urls = files.flatMap((f) => f.urls.map((u) => u.loc));
   const candidates = [...new Set(urls.filter((u) => /^https?:\/\//i.test(u) && hostOf(u)))];
-  const max = Math.min(1000, Math.max(1, Math.floor(Number(limit)) || 300));
+  const max = cap('pages', Math.min(1000, Math.max(1, Math.floor(Number(limit)) || 300)));
   const chosen = candidates.length <= max ? candidates
     : sample ? Array.from({ length: max }, (_, i) => candidates[Math.floor((i * candidates.length) / max)]) : candidates.slice(0, max);
   const notChecked = candidates.length - chosen.length;

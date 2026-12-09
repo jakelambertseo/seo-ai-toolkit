@@ -2,6 +2,7 @@
 // then runs the checks over the map. The map and the checks are pure; only audit() touches the network.
 import { fetchPage, mapLimit } from '../lib/fetch.mjs';
 import { pageFacts, tags, attrs, decodeEntities } from '../lib/html.mjs';
+import { cap as hostedCap } from '../lib/context.mjs';
 
 // ISO 639-1 languages and ISO 3166-1 alpha-2 regions.
 const words = (s) => new Set(s.trim().split(/\s+/));
@@ -228,7 +229,7 @@ async function readPage(url) {
   const seen = new Set();
   const annotations = ok ? [...parseHtmlHreflang(r.body), ...parseLinkHeader(r.headers.link)]
     .filter((a) => { const k = `${code(a)} ${a.href}`; return !seen.has(k) && seen.add(k); }) : [];
-  return { annotations, info: { status: r.status, finalUrl: r.finalUrl, chain: r.chain, error: r.error, canonical: f.canonical || '',
+  return { annotations, skippedByLimit: !!r.skippedByLimit, info: { status: r.status, finalUrl: r.finalUrl, chain: r.chain, error: r.error, canonical: f.canonical || '',
     robots: f.robots || '', xRobots: r.headers['x-robots-tag'] || '', lang: f.lang || '' } };
 }
 
@@ -244,8 +245,9 @@ async function readSitemaps({ sitemapXml, sitemapUrl }, skipped) {
   const top = parseSitemap(xml);
   if (!top.children.length) return top.entries;
   if (!sitemapUrl) { skipped.push('This is a sitemap index. Its child sitemaps were not read; upload the child sitemaps themselves.'); return []; }
-  if (top.children.length > 10) skipped.push(`Only the first 10 of ${top.children.length} child sitemaps were read.`);
-  const kids = await mapLimit(top.children.slice(0, 10), 4, async (u) => ({ u, r: await fetchPage(u, SITEMAP_FETCH) }));
+  const maxKids = hostedCap('children', 10);
+  if (top.children.length > maxKids) skipped.push(`Only the first ${maxKids} of ${top.children.length} child sitemaps were read.`);
+  const kids = await mapLimit(top.children.slice(0, maxKids), 4, async (u) => ({ u, r: await fetchPage(u, SITEMAP_FETCH) }));
   return kids.flatMap(({ u, r }) => {
     if (r.status !== 200) { skipped.push(`Child sitemap ${u} could not be read (${r.error || `HTTP ${r.status}`}).`); return []; }
     if (isGzip(u, r.body)) { skipped.push(`Child sitemap ${u} is gzip, which is not supported.`); return []; }
@@ -255,7 +257,8 @@ async function readSitemaps({ sitemapXml, sitemapUrl }, skipped) {
 }
 
 export async function audit({ sitemapXml, sitemapUrl, urls, crawl, limit } = {}) {
-  const cap = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 500);
+  const cap = hostedCap('pages', Math.min(Math.max(parseInt(limit, 10) || 200, 1), 500));
+  const maxTargets = hostedCap('targets', MAX_TARGETS);
   const list = [].concat(urls || []).map(String).filter(Boolean);
   if (!sitemapXml && !sitemapUrl && !list.length) throw new Error('Give a sitemap (file or URL) or a list of page URLs.');
   const skipped = [];
@@ -272,7 +275,8 @@ export async function audit({ sitemapXml, sitemapUrl, urls, crawl, limit } = {})
   if (doCrawl) {
     const fetchSet = async (urlList) => {
       await mapLimit(urlList, 6, async (u) => {
-        const { annotations, info: i } = await readPage(u);
+        const { annotations, info: i, skippedByLimit: notRead } = await readPage(u);
+        if (notRead) return;   // not fetched because of the hosted limit: say nothing about the page
         info.set(key(u), i);
         if (i.status === 200 && i.chain.length === 1 && !map.has(key(u))) map.set(key(u), annotations);
       });
@@ -281,10 +285,10 @@ export async function audit({ sitemapXml, sitemapUrl, urls, crawl, limit } = {})
     skippedByLimit = Math.max(0, sources.length - cap);
     await fetchSet(sources.slice(0, cap));
     const targets = [...new Set([...map.values()].flat().map((a) => key(a.href)).filter((t) => t && !info.has(t)))];
-    await fetchSet(targets.slice(0, MAX_TARGETS));
-    if (targets.length > MAX_TARGETS) skipped.push(`${targets.length - MAX_TARGETS} annotation targets were beyond the ${MAX_TARGETS}-target cap and were not fetched.`);
+    await fetchSet(targets.slice(0, maxTargets));
+    if (targets.length > maxTargets) skipped.push(`${targets.length - maxTargets} annotation targets were beyond the ${maxTargets}-target cap and were not fetched.`);
     if (skippedByLimit) skipped.push(`${skippedByLimit} listed URL(s) were beyond the page limit of ${cap} and were not fetched.`);
-    const unreadable = sources.slice(0, cap).filter((u) => info.get(u).status !== 200).length;
+    const unreadable = sources.slice(0, cap).filter((u) => info.has(u) && info.get(u).status !== 200).length;
     if (unreadable) skipped.push(`${unreadable} listed page(s) could not be read (not HTTP 200), so their own annotations were not checked.`);
   } else {
     skipped.push(...CRAWL_ONLY.map((c) => `${c}: needs the pages fetched (turn on "Fetch pages too").`));

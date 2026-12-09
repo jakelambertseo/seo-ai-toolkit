@@ -46,3 +46,8 @@ code, .mono { font-family:ui-monospace, Consolas, monospace; font-size:13px; }
 .tools .card { height:100%; margin:0; }
 .tools .card:hover { border-color:var(--accent); }
 .tag { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--accent); font-weight:600; }
+.keybtn { margin-left:auto; background:transparent; color:#c9d3db; border:1px solid #4a5764; border-radius:5px; padding:4px 10px; font:inherit; font-size:13px; cursor:pointer; }
+.keybtn.set { color:#fff; border-color:#8fb89a; }
+.keypanel { background:var(--card); border-bottom:1px solid var(--line); padding:14px 24px; max-width:none; }
+.keypanel label { max-width:520px; }
+.keypanel input { display:block; width:100%; margin-top:4px; padding:8px 10px; border:1px solid var(--line); border-radius:5px; font:inherit; }

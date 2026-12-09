@@ -6,6 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { newContext, runWithContext, keyFromHeader, redact } from './lib/context.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -47,6 +48,8 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   // Only answer to a local name: stops a web page that points its own domain at 127.0.0.1 (DNS rebinding).
   if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) return send(res, 403, { error: 'Bad host.' });
+  // A key the visitor typed into the page (header only, never a URL) beats ANTHROPIC_API_KEY for this request.
+  const apiKey = keyFromHeader(req.headers['x-anthropic-key']) || '';
   try {
     const handler = routes[`${req.method} ${url.pathname}`];
     if (handler) {
@@ -55,7 +58,7 @@ http.createServer(async (req, res) => {
         return send(res, 415, { error: 'Send JSON.' });
       }
       const body = req.method === 'GET' ? Object.fromEntries(url.searchParams) : await readJson(req);
-      return send(res, 200, await handler(body));
+      return send(res, 200, await runWithContext(newContext({ apiKey }), () => handler(body)));
     }
     if (req.method === 'GET') {
       const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
@@ -66,6 +69,6 @@ http.createServer(async (req, res) => {
     }
     send(res, 404, { error: 'Not found.' });
   } catch (e) {
-    send(res, e.status || 500, { error: e.message });
+    send(res, e.status || 500, { error: redact(e.message, apiKey) });
   }
 }).listen(PORT, '127.0.0.1', () => console.log(`SEO AI Toolkit: http://127.0.0.1:${PORT}  (${Object.keys(routes).length} routes)`));

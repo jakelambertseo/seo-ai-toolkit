@@ -1,0 +1,16 @@
+{
+  // Hosted SEO AI Toolkit. Static pages come from public/; only /api/* runs the Worker.
+  // No secrets, no bindings, no KV: visitors bring their own Anthropic key.
+  "name": "seo-ai-toolkit",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "html_handling": "none",
+    "run_worker_first": ["/api/*"]
+  },
+  // mammoth (.docx) cannot run in a Worker. The stub answers with a clear message instead of bundling it.
+  "alias": { "mammoth": "./worker/mammoth-stub.mjs" },
+  "observability": { "enabled": false }
+}

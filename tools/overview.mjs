@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { askJson } from '../lib/claude.mjs';
 import { fetchPage } from '../lib/fetch.mjs';
+import { cap as hostedCap, scoped } from '../lib/context.mjs';
 import { audit as robotsAudit } from './robots.mjs';
 import { audit as sitemapAudit } from './sitemap.mjs';
 import { audit as hreflangAudit } from './hreflang.mjs';
@@ -28,7 +29,12 @@ export async function findSitemap(origin) {
 }
 
 /** Run the five audits side by side. One failing audit does not stop the others. */
-export async function runAudits({ site, sitemapUrl, urls = [] }, audits = { robotsAudit, sitemapAudit, hreflangAudit, linksAudit, onpageAudit }) {
+export function runAudits(input, audits) {
+  // Hosted: the five audits share one request budget, so each gets a small slice of it.
+  return scoped({ pages: 4, children: 2, targets: 8 }, () => runAllAudits(input, audits));
+}
+
+async function runAllAudits({ site, sitemapUrl, urls = [] }, audits = { robotsAudit, sitemapAudit, hreflangAudit, linksAudit, onpageAudit }) {
   const origin = new URL(site).origin;
   const pages = urls.length ? urls : [site];
   const sitemap = sitemapUrl || await findSitemap(origin);
@@ -36,8 +42,8 @@ export async function runAudits({ site, sitemapUrl, urls = [] }, audits = { robo
     robots: () => audits.robotsAudit({ site: origin, importantUrls: pages }),
     sitemap: () => audits.sitemapAudit({ sitemapUrl: sitemap, limit: 60, sample: true }),
     hreflang: () => audits.hreflangAudit({ sitemapUrl: sitemap, crawl: false }),
-    links: () => audits.linksAudit({ urls: pages.slice(0, 5) }),
-    onpage: () => audits.onpageAudit({ urls: pages.slice(0, 20), rewrite: false }),
+    links: () => audits.linksAudit({ urls: pages.slice(0, hostedCap('pages', 5)) }),
+    onpage: () => audits.onpageAudit({ urls: pages.slice(0, hostedCap('pages', 20)), rewrite: false }),
   };
   const names = Object.keys(jobs);
   const settled = await Promise.allSettled(names.map((n) => jobs[n]()));
